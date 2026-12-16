@@ -6,7 +6,7 @@ import type {
   RewriteDepth,
   WritingRegister,
 } from '../src/shared/types.ts';
-import { getGeminiClient } from './geminiClient.ts';
+import { createInteractionWithFallback } from './geminiClient.ts';
 
 export interface HumanizeInput {
   text: string;
@@ -139,7 +139,6 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     .map((f) => `"${f.phrase}" (${f.category})`)
     .join(', ');
 
-  const ai = getGeminiClient();
   const systemInstruction = buildSystemInstruction(targetLang, register, depth, preserveCitations);
 
   const userPrompt = [
@@ -152,19 +151,15 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     trimmed,
   ].join('\n');
 
-  const firstPass = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+  const firstPass = await createInteractionWithFallback({
     input: userPrompt,
     system_instruction: systemInstruction,
-    generation_config: {
-      thinking_level: depth === 'deep' ? 'high' : 'medium',
-    },
+    thinking_level: depth === 'deep' ? 'high' : 'medium',
     response_format: {
       type: 'text',
       mime_type: 'application/json',
       schema: HUMANIZE_RESPONSE_SCHEMA,
     },
-    store: false,
   });
 
   const parsedFirst = parseGeminiJson<{
@@ -196,13 +191,10 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     ].join('\n');
 
     try {
-      const secondPass = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+      const secondPass = await createInteractionWithFallback({
         input: polishPrompt,
         system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'medium',
-        },
+        thinking_level: 'medium',
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -214,7 +206,6 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
             required: ['humanizedText'],
           },
         },
-        store: false,
       });
 
       const parsedSecond = parseGeminiJson<{ humanizedText: string }>(secondPass.output_text, {
@@ -257,14 +248,12 @@ export async function humanizeParagraph(input: {
   const register = input.register ?? 'academic';
   const preserveCitations = input.preserveCitations ?? true;
 
-  const ai = getGeminiClient();
   const systemInstruction = buildSystemInstruction(targetLang, register, 'deep', preserveCitations);
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+  const interaction = await createInteractionWithFallback({
     input: `Offer a fresh, distinct human-authored variation of this single paragraph with natural cadence and zero AI patterns. Return JSON.\n\n${trimmed}`,
     system_instruction: systemInstruction,
-    generation_config: { thinking_level: 'medium' },
+    thinking_level: 'medium',
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -276,7 +265,6 @@ export async function humanizeParagraph(input: {
         required: ['rewrittenParagraph'],
       },
     },
-    store: false,
   });
 
   const parsed = parseGeminiJson<{ rewrittenParagraph: string }>(interaction.output_text, {

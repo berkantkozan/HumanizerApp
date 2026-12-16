@@ -4,7 +4,7 @@ import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import PDFDocument from 'pdfkit';
-import { getGeminiClient } from './geminiClient.ts';
+import { createInteractionWithFallback } from './geminiClient.ts';
 
 export interface ParsedDocumentResult {
   fileName: string;
@@ -57,9 +57,7 @@ export async function parseUploadedDocument(
 
     // Fallback to Gemini native document reader for scanned or complex PDFs
     if (extracted.length < 30 && buffer.length > 0 && buffer.length <= 15 * 1024 * 1024) {
-      const ai = getGeminiClient();
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+      const interaction = await createInteractionWithFallback({
         input: [
           {
             type: 'document',
@@ -71,7 +69,6 @@ export async function parseUploadedDocument(
             text: 'Extract all readable text from this PDF document faithfully with original paragraph breaks. Do not summarize or translate. Return only the extracted text.',
           },
         ],
-        store: false,
       });
       extracted = (interaction.output_text || '').trim();
     }

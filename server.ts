@@ -29,6 +29,12 @@ function extractApiErrorMessage(err: unknown): { status: number; message: string
       message: 'API rate limit reached. Please wait a moment and try again.',
     };
   }
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand')) {
+    return {
+      status: 503,
+      message: 'AI models are experiencing a temporary demand spike. Please try again in a few seconds.',
+    };
+  }
   return { status: 500, message: msg };
 }
 
