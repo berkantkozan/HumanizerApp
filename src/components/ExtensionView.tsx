@@ -1,5 +1,6 @@
 import { Check, Copy, Download, Puzzle } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { getApiBaseUrl } from '../lib/api';
 import { downloadExtensionZip, getExtensionFiles } from '../lib/extensionBundle';
 import type { Translations } from '../lib/i18n';
 import type { AppLanguage } from '../shared/types';
@@ -10,7 +11,8 @@ interface ExtensionViewProps {
 }
 
 export function ExtensionView({ appLang, t }: ExtensionViewProps) {
-  const apiOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const apiOrigin =
+    getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
   const files = useMemo(() => getExtensionFiles(apiOrigin), [apiOrigin]);
   const [activeFilePath, setActiveFilePath] = useState(files[0].path);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);

@@ -19,6 +19,17 @@ npm run dev
 
 Set `GEMINI_API_KEY` in your environment before running.
 
+## GitHub Pages (`gh-pages`) Deployment
+
+This repository includes both a one-command `gh-pages` script and an automated GitHub Actions workflow (`.github/workflows/deploy-gh-pages.yml`).
+
+- **Automated (recommended)**: Push to `main`, then in GitHub **Settings → Pages** set the source branch to `gh-pages`.
+- **Manual CLI**:
+  ```bash
+  npm run deploy
+  ```
+- **Connecting the AI & Document Backend**: GitHub Pages serves the static frontend (`dist/`). Set `VITE_API_BASE_URL` in GitHub Repository Variables (or enter your deployed Express/Cloud Run backend URL inside the app's **Open Source** tab) so AI humanization and `.pdf`/`.docx` conversions route to your backend server.
+
 ## License
 
 MIT License — see [LICENSE](./LICENSE).

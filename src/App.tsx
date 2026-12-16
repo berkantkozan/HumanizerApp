@@ -12,6 +12,7 @@ import {
   signInWithGoogleDrive,
   signOutGoogleDrive,
 } from './lib/driveAuth';
+import { apiUrl } from './lib/api';
 import { TRANSLATIONS } from './lib/i18n';
 import { SAMPLE_PRESETS } from './lib/presets';
 import { splitParagraphs } from './shared/stylometry';
@@ -149,7 +150,7 @@ export default function App() {
     setOutputFindingsOverride(undefined);
 
     try {
-      const res = await fetch('/api/humanize', {
+      const res = await fetch(apiUrl('/api/humanize'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -160,6 +161,14 @@ export default function App() {
           preserveCitations,
         }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          appLang === 'tr'
+            ? 'Statik GitHub Pages ortamında yapay zekâ motoru için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın.'
+            : 'Static host detected. Connect your live backend server URL in the Open Source tab to run AI humanization.'
+        );
+      }
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Humanization failed');
@@ -203,7 +212,7 @@ export default function App() {
     setRerollingParagraphIndex(paragraphIndex);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/humanize/paragraph', {
+      const res = await fetch(apiUrl('/api/humanize/paragraph'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -235,7 +244,7 @@ export default function App() {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch('/api/documents/parse', {
+      const res = await fetch(apiUrl('/api/documents/parse'), {
         method: 'POST',
         body: formData,
       });

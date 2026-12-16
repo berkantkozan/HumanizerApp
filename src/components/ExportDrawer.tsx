@@ -2,6 +2,7 @@ import { CloudUpload, ExternalLink, FileText, FileType, X, CheckCircle2, AlertCi
 import { useState } from 'react';
 import type { User } from 'firebase/auth';
 import type { Translations } from '../lib/i18n';
+import { apiUrl } from '../lib/api';
 import { uploadFileToGoogleDrive } from '../lib/driveAuth';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
@@ -50,8 +51,28 @@ export function ExportDrawer({
   const handleLocalDownload = async (format: 'docx' | 'pdf' | 'txt') => {
     setErrorMsg(null);
     setDownloadingFormat(format);
+    const slug =
+      effectiveTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ\s-]/gi, '')
+        .replace(/\s+/g, '-')
+        .slice(0, 60) || 'kalem-humanized';
+
     try {
-      const res = await fetch('/api/documents/export', {
+      if (format === 'txt') {
+        const txtBlob = new Blob([contentToExport], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(txtBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${slug}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        return;
+      }
+
+      const res = await fetch(apiUrl('/api/documents/export'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -68,12 +89,6 @@ export function ExportDrawer({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const slug =
-        effectiveTitle
-          .toLowerCase()
-          .replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ\s-]/gi, '')
-          .replace(/\s+/g, '-')
-          .slice(0, 60) || 'kalem-humanized';
       a.download = `${slug}.${format}`;
       document.body.appendChild(a);
       a.click();
@@ -94,7 +109,7 @@ export function ExportDrawer({
     setIsUploadingDrive(true);
 
     try {
-      const exportRes = await fetch('/api/documents/export', {
+      const exportRes = await fetch(apiUrl('/api/documents/export'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -1,4 +1,6 @@
-import { BookOpen, Code2, ShieldCheck } from 'lucide-react';
+import { BookOpen, Check, Code2, Globe, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
 import type { Translations } from '../lib/i18n';
 import type { AppLanguage } from '../shared/types';
 
@@ -75,6 +77,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
 
 export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
+  const [backendUrl, setBackendUrl] = useState<string>(() => getStoredApiBaseUrl());
+  const [savedFlag, setSavedFlag] = useState(false);
+
+  const handleSaveBackend = (e: React.FormEvent) => {
+    e.preventDefault();
+    setStoredApiBaseUrl(backendUrl);
+    setSavedFlag(true);
+    setTimeout(() => setSavedFlag(false), 1800);
+  };
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="border-b border-[#E4E4DF] pb-6 dark:border-[#27272A]">
@@ -152,6 +164,55 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
               </p>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* GitHub Pages Deployment & Remote Backend Connection */}
+      <section className="mt-10 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] p-6 dark:border-[#27272A] dark:bg-[#151518]">
+        <div className="flex items-start gap-3">
+          <Globe className="mt-0.5 h-5 w-5 shrink-0 text-[#1D4ED8] dark:text-[#3B82F6]" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {appLang === 'tr'
+                ? 'GitHub Pages (gh-pages) Yayınlama ve Sunucu Bağlantısı'
+                : 'GitHub Pages (gh-pages) Deployment & Backend Connection'}
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'Arayüzü doğrudan gh-pages dalında statik olarak yayınlayabilirsiniz. Statik sayfadan yapay zekâ motoruna ve PDF/DOCX dönüştürücüye bağlanmak için çalışan Express/Cloud Run sunucu adresinizi aşağıya girebilirsiniz.'
+                : 'Deploy the frontend directly to your gh-pages branch via npm run deploy or the included GitHub Actions workflow. When running on github.io, enter your live backend server URL below to route AI humanization and document exports.'}
+            </p>
+
+            <pre className="mt-4 overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3.5 font-mono-tabular text-xs text-[#18181B] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#E4E4E7]">
+              <code>{`npm run build:gh-pages\nnpm run deploy   # pushes dist/ to gh-pages branch`}</code>
+            </pre>
+
+            <form onSubmit={handleSaveBackend} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <input
+                type="url"
+                value={backendUrl}
+                onChange={(e) => setBackendUrl(e.target.value)}
+                placeholder="https://your-live-backend.run.app"
+                aria-label="Backend server URL"
+                className="flex-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-3.5 py-2 text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:focus:border-[#3B82F6]"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
+              >
+                {savedFlag && <Check className="h-4 w-4" />}
+                <span>
+                  {savedFlag
+                    ? appLang === 'tr'
+                      ? 'Kaydedildi'
+                      : 'Saved'
+                    : appLang === 'tr'
+                      ? 'Sunucu Adresini Kaydet'
+                      : 'Save Backend URL'}
+                </span>
+              </button>
+            </form>
+          </div>
         </div>
       </section>
 
