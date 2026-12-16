@@ -1,0 +1,8 @@
+{
+  "name": "Kalem Studio",
+  "description": "Open-source bilingual Turkish and English AI humanizer studio for natural academic writing, PDF/DOCX editing, and Google Drive export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

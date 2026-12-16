@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Kalem Studio — Turkish & Multilingual AI Humanizer",
+  "version": "1.0.0",
+  "description": "Humanize selected text directly inside any webpage, Google Docs, or Overleaf using Kalem Studio.",
+  "permissions": ["contextMenus", "activeTab", "storage"],
+  "host_permissions": ["http://localhost:3000/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Kalem Studio Humanizer"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"]
+    }
+  ]
+}
