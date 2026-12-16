@@ -3,10 +3,9 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
-import { analyzeStylometry } from './src/shared/stylometry';
-import { humanizeDocument, humanizeParagraph } from './server/humanizer';
-import { generateDocxBuffer, generatePdfBuffer, parseUploadedDocument } from './server/documents';
+import { analyzeStylometry } from './src/shared/stylometry.ts';
+import { humanizeDocument, humanizeParagraph } from './server/humanizer.ts';
+import { generateDocxBuffer, generatePdfBuffer, parseUploadedDocument } from './server/documents.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -200,6 +199,7 @@ async function startServer() {
   });
 
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

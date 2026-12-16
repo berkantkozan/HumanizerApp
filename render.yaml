@@ -3,8 +3,8 @@ services:
     name: kalem-studio
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
-    startCommand: NODE_ENV=production npx tsx server.ts
+    buildCommand: npm install && npm run build
+    startCommand: NODE_ENV=production node server.ts
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV

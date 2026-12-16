@@ -4,7 +4,7 @@ import mammoth from 'mammoth';
 import { PDFParse } from 'pdf-parse';
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import PDFDocument from 'pdfkit';
-import { getGeminiClient } from './geminiClient';
+import { getGeminiClient } from './geminiClient.ts';
 
 export interface ParsedDocumentResult {
   fileName: string;

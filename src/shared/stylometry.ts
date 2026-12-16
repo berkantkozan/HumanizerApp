@@ -1,4 +1,4 @@
-import type { PatternFinding, StylometricMetrics } from './types';
+import type { PatternFinding, StylometricMetrics } from './types.ts';
 
 interface PatternRule {
   regex: RegExp;

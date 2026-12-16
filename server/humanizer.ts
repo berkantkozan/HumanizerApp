@@ -1,12 +1,12 @@
-import { analyzeStylometry, detectTextLanguage } from '../src/shared/stylometry';
+import { analyzeStylometry, detectTextLanguage } from '../src/shared/stylometry.ts';
 import type {
   HumanizeLanguage,
   HumanizeResponse,
   RewriteChangeNote,
   RewriteDepth,
   WritingRegister,
-} from '../src/shared/types';
-import { getGeminiClient } from './geminiClient';
+} from '../src/shared/types.ts';
+import { getGeminiClient } from './geminiClient.ts';
 
 export interface HumanizeInput {
   text: string;
