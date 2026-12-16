@@ -154,7 +154,7 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
   const firstPass = await createInteractionWithFallback({
     input: userPrompt,
     system_instruction: systemInstruction,
-    thinking_level: depth === 'deep' ? 'high' : 'medium',
+    thinking_level: depth === 'deep' ? 'medium' : 'low',
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -194,7 +194,7 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
       const secondPass = await createInteractionWithFallback({
         input: polishPrompt,
         system_instruction: systemInstruction,
-        thinking_level: 'medium',
+        thinking_level: 'low',
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -253,7 +253,7 @@ export async function humanizeParagraph(input: {
   const interaction = await createInteractionWithFallback({
     input: `Offer a fresh, distinct human-authored variation of this single paragraph with natural cadence and zero AI patterns. Return JSON.\n\n${trimmed}`,
     system_instruction: systemInstruction,
-    thinking_level: 'medium',
+    thinking_level: 'low',
     response_format: {
       type: 'text',
       mime_type: 'application/json',

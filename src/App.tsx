@@ -92,6 +92,9 @@ export default function App() {
   const [driveAuthNotice, setDriveAuthNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    // Pre-warm remote backend (e.g., Render free tier) so it wakes up before the user clicks Humanize
+    fetch(apiUrl('/api/health')).catch(() => {});
+
     const unsubscribe = initDriveAuth(
       (signedInUser, accessToken) => {
         setDriveUser(signedInUser);
@@ -149,10 +152,14 @@ export default function App() {
     setSourceFindingsOverride(undefined);
     setOutputFindingsOverride(undefined);
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 75000);
+
     try {
       const res = await fetch(apiUrl('/api/humanize'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           text: sourceText,
           language: humanizeLang,
@@ -198,8 +205,17 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while humanizing.');
+      if (err instanceof Error && err.name === 'AbortError') {
+        setErrorMsg(
+          appLang === 'tr'
+            ? 'İstek zaman aşımına uğradı. Sunucu uyanmış durumda, lütfen tekrar deneyin.'
+            : 'Request timed out. The server should now be awake—please try again.'
+        );
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while humanizing.');
+      }
     } finally {
+      clearTimeout(timeoutId);
       setIsHumanizing(false);
     }
   };
