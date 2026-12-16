@@ -30,6 +30,19 @@ This repository includes both a one-command `gh-pages` script and an automated G
   ```
 - **Connecting the AI & Document Backend**: GitHub Pages serves the static frontend (`dist/`). Set `VITE_API_BASE_URL` in GitHub Repository Variables (or enter your deployed Express/Cloud Run backend URL inside the app's **Open Source** tab) so AI humanization and `.pdf`/`.docx` conversions route to your backend server.
 
+## Free Backend Deployment on Render (No Credit Card Required)
+
+This repository includes a `render.yaml` Blueprint pre-configured for Render's **Free** tier:
+
+1. Create a free-tier Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+2. In Render, click **New → Blueprint** (or **New → Web Service**), connect your GitHub repository, and select the **Free** plan.
+   - If configuring manually:
+     - **Build Command**: `npm install --include=dev && npm run build`
+     - **Start Command**: `NODE_ENV=production npx tsx server.ts`
+     - **Health Check Path**: `/api/health`
+3. Add environment variable `GEMINI_API_KEY` with your free-tier key.
+4. Once deployed, copy your `https://<your-app>.onrender.com` URL and either set `VITE_API_BASE_URL` in GitHub Repository Variables (for `gh-pages`) or paste it into the app's **Open Source** tab.
+
 ## License
 
 MIT License — see [LICENSE](./LICENSE).

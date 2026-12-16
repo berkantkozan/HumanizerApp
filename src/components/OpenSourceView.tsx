@@ -79,12 +79,28 @@ SOFTWARE.`;
 export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
   const [backendUrl, setBackendUrl] = useState<string>(() => getStoredApiBaseUrl());
   const [savedFlag, setSavedFlag] = useState(false);
+  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
 
   const handleSaveBackend = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredApiBaseUrl(backendUrl);
     setSavedFlag(true);
+    setTestStatus('idle');
     setTimeout(() => setSavedFlag(false), 1800);
+  };
+
+  const handleTestConnection = async () => {
+    const base = backendUrl.trim().replace(/\/+$/, '');
+    if (!base) return;
+    setTestStatus('testing');
+    try {
+      const res = await fetch(`${base}/api/health`);
+      if (!res.ok) throw new Error('Health check failed');
+      const data = (await res.json()) as { status?: string };
+      setTestStatus(data.status === 'ok' ? 'ok' : 'error');
+    } catch {
+      setTestStatus('error');
+    }
   };
 
   return (
@@ -191,11 +207,26 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
               <input
                 type="url"
                 value={backendUrl}
-                onChange={(e) => setBackendUrl(e.target.value)}
-                placeholder="https://your-live-backend.run.app"
+                onChange={(e) => {
+                  setBackendUrl(e.target.value);
+                  setTestStatus('idle');
+                }}
+                placeholder="https://kalem-studio.onrender.com"
                 aria-label="Backend server URL"
                 className="flex-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-3.5 py-2 text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:focus:border-[#3B82F6]"
               />
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={!backendUrl.trim() || testStatus === 'testing'}
+                className="inline-flex items-center justify-center rounded-lg border border-[#E4E4DF] px-4 py-2 text-sm font-medium text-[#18181B] transition-colors hover:bg-[#F8F8F6] disabled:opacity-45 cursor-pointer dark:border-[#27272A] dark:text-[#F4F4F0] dark:hover:bg-[#1E1E24]"
+              >
+                {testStatus === 'testing'
+                  ? '...'
+                  : appLang === 'tr'
+                    ? 'Bağlantıyı Test Et'
+                    : 'Test Connection'}
+              </button>
               <button
                 type="submit"
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
@@ -212,6 +243,21 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
                 </span>
               </button>
             </form>
+
+            {testStatus === 'ok' && (
+              <p className="mt-2.5 text-xs font-medium text-[#15803D] dark:text-[#4ADE80]">
+                {appLang === 'tr'
+                  ? 'Sunucu bağlantısı doğrulandı (/api/health: ok). Kaydet düğmesine basabilirsiniz.'
+                  : 'Backend connection verified (/api/health: ok). Click Save Backend URL to use it.'}
+              </p>
+            )}
+            {testStatus === 'error' && (
+              <p className="mt-2.5 text-xs font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
+                {appLang === 'tr'
+                  ? 'Sunucuya ulaşılamadı. Render ücretsiz planı uyku modundaysa 30-50 saniye bekleyip tekrar deneyin.'
+                  : 'Could not reach backend. If Render free tier is waking up from sleep, wait 30–50 seconds and retry.'}
+              </p>
+            )}
           </div>
         </div>
       </section>

@@ -21,7 +21,7 @@ function extractApiErrorMessage(err: unknown): { status: number; message: string
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('GEMINI_API_KEY')) {
     return {
       status: 500,
-      message: 'Gemini API key is missing or invalid. Please check your key in Settings > Secrets.',
+      message: 'Gemini API key is missing or invalid. Please configure GEMINI_API_KEY in your server environment.',
     };
   }
   if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
