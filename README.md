@@ -43,17 +43,25 @@ This repository includes a `render.yaml` Blueprint pre-configured for Render's *
 3. Add environment variable `GEMINI_API_KEY` with your free-tier key.
 4. Once deployed, copy your `https://<your-app>.onrender.com` URL and either set `VITE_API_BASE_URL` in GitHub Repository Variables (for `gh-pages`) or paste it into the app's **Open Source** tab.
 
-## Free Neural Detectors & Open-Weight Humanizers (Hugging Face Spaces, 16 GB RAM)
+## Free In-Browser Neural Detectors & Open-Weight Humanizers (WebGPU / WASM)
 
-Because Render Free only provides 512 MB RAM, `/hf-space` ships a ready-to-deploy FastAPI microservice for **Hugging Face Spaces (CPU Basic — free, 2 vCPU, 16 GB RAM, no credit card)** integrating five ungated MIT / Apache-2.0 models:
+Kalem Studio integrates four ungated MIT / Apache-2.0 ONNX models directly inside a lazy Web Worker (`@huggingface/transformers` + `onnxruntime-web`). They are **strictly opt-in** (never downloaded on page load), cached once per visitor in the browser Cache API, and run free with zero server or quota on both GitHub Pages and free **Hugging Face Static Spaces**:
 
-- **Detectors:** `sloptotal/multilingual-fast-ai-detector` (MIT, EN+TR INT8 ONNX), `desklib/ai-text-detector-v1.01` (MIT, EN DeBERTa-v3-large), `ads2009/turkish-ai-text-detector-convbert-last` (Apache-2.0, TR ConvBERTurk).
+- **Detectors:** `sloptotal/multilingual-fast-ai-detector` (MIT, EN+TR, ~326 MB INT8 ONNX, WASM) and `onnx-community/tmr-ai-text-detector-ONNX` (MIT, EN, ~120 MB INT8 ONNX, WASM).
+- **Open-Weight Humanizers:** `21amd21/hip-humanizer-web` (Apache-2.0, EN Qwen3-0.6B, ~371 MB, WebGPU or WASM) and `ekremcet/humanizer-tr` (Apache-2.0, TR Qwen3-1.7B, ~1.52 GB Q4F16 ONNX, requires WebGPU).
+
+When a detector is cached, Hybrid (Gemini) mode automatically uses it to score source & output and run a targeted repair pass (`POST /api/humanize/repair`) when needed. Visitors who prefer not to download any model can continue using Hybrid (Gemini) mode with zero download.
+
+## Optional Server-Side Neural Service (`/hf-space`, Docker)
+
+Because Render Free only provides 512 MB RAM—and Hugging Face now requires **PRO** for Docker `cpu-basic` Spaces (or a 30+ day account for free ZeroGPU)—`/hf-space` is provided as an optional FastAPI microservice for **self-hosted Docker (16 GB+ RAM)**, **local Python**, or **Hugging Face PRO**. It integrates five ungated MIT / Apache-2.0 models:
+
+- **Detectors:** `sloptotal/multilingual-fast-ai-detector` (MIT, EN+TR), `desklib/ai-text-detector-v1.01` (MIT, EN DeBERTa-v3-large), `ads2009/turkish-ai-text-detector-convbert-last` (Apache-2.0, TR ConvBERTurk).
 - **Open-Weight Humanizers (lazy-loaded):** `ekremcet/humanizer-tr` (Apache-2.0, TR Qwen3-1.7B ONNX) and `mradermacher/authormist-originality-GGUF` (MIT, EN Qwen2.5-3B RL GGUF).
 
 Setup:
-1. Create a blank **Docker** Space at [huggingface.co/new-space](https://huggingface.co/new-space) with **CPU basic (FREE)** hardware.
-2. Upload the 4 files from `/hf-space` (or download them as a zip from the app's **Open Source** tab, or configure `HF_SPACE_REPO` variable + `HF_TOKEN` secret for `.github/workflows/sync-hf-space.yml`).
-3. Add `HF_SPACE_URL` (e.g., `https://<user>-<space>.hf.space`) — and optionally `HF_SPACE_TOKEN` matching `SPACE_API_KEY` — to your Render backend environment variables.
+1. Build and run the 4 files from `/hf-space` on any 16 GB+ RAM Docker host (`docker build -t kalem-models . && docker run -p 7860:7860 kalem-models`), or deploy to a **Hugging Face PRO** Docker Space (via `.zip` download in the **Open Source** tab or `.github/workflows/sync-hf-space.yml`).
+2. Add `HF_SPACE_URL` — and optionally `HF_SPACE_TOKEN` matching `SPACE_API_KEY` — to your Render backend environment variables.
 
 ## License
 

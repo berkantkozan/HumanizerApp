@@ -99,6 +99,21 @@ export interface NeuralAuditSnapshot {
   engines: NeuralEngineScore[];
   paragraphs?: NeuralParagraphScore[];
   totalLatencyMs: number;
+  runtime?: 'browser' | 'server';
+}
+
+export type BrowserModelId = 'sloptotal' | 'tmr' | 'hip-en' | 'ekrem-tr';
+
+export type BrowserModelStatus = 'idle' | 'cached' | 'loading' | 'ready' | 'error';
+
+export interface BrowserModelState {
+  status: BrowserModelStatus;
+  progress: number; // 0..100
+  loadedMb?: number;
+  totalMb?: number;
+  file?: string;
+  backend?: 'webgpu' | 'wasm';
+  error?: string;
 }
 
 export interface NeuralEngineCapabilities {

@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { diffWords } from 'diff';
 import { useMemo, useRef, useState } from 'react';
+import { BrowserModelsPanel } from './BrowserModelsPanel';
+import { getModelSpec } from '../lib/browserNeuralConfig';
 import type { Translations } from '../lib/i18n';
 import { SAMPLE_PRESETS } from '../lib/presets';
 import { EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
@@ -25,6 +27,8 @@ import {
 } from '../shared/stylometry';
 import type {
   AppLanguage,
+  BrowserModelId,
+  BrowserModelState,
   HumanizeEngine,
   HumanizeLanguage,
   NeuralAuditSnapshot,
@@ -79,7 +83,17 @@ interface StudioViewProps {
   ragContext?: RagContextSummary;
   onRerollParagraph: (paragraphIndex: number) => Promise<void>;
   rerollingParagraphIndex: number | null;
-  onOpenSetup: () => void;
+  browserModels: Record<BrowserModelId, BrowserModelState>;
+  hasWebGpu: boolean | null;
+  autoBrowserDetect: boolean;
+  onChangeAutoBrowserDetect: (val: boolean) => void;
+  onLoadBrowserModel: (id: BrowserModelId) => Promise<boolean>;
+  onDeleteBrowserModel: (id: BrowserModelId) => Promise<void>;
+  onClearAllBrowserModels: () => Promise<void>;
+  isBrowserModelsOpen: boolean;
+  onToggleBrowserModelsOpen: () => void;
+  onOpenBrowserModels: () => void;
+  humanizeStageNote: string | null;
   t: Translations;
 }
 
@@ -125,7 +139,17 @@ export function StudioView({
   ragContext,
   onRerollParagraph,
   rerollingParagraphIndex,
-  onOpenSetup,
+  browserModels,
+  hasWebGpu,
+  autoBrowserDetect,
+  onChangeAutoBrowserDetect,
+  onLoadBrowserModel,
+  onDeleteBrowserModel,
+  onClearAllBrowserModels,
+  isBrowserModelsOpen,
+  onToggleBrowserModelsOpen,
+  onOpenBrowserModels,
+  humanizeStageNote,
   t,
 }: StudioViewProps) {
   const [outputView, setOutputView] = useState<OutputViewMode>('clean');
@@ -270,6 +294,13 @@ export function StudioView({
       f.category === 'uniform_openers'
   );
 
+  const targetLang: 'tr' | 'en' =
+    humanizeLang === 'auto' ? sourceMetrics.detectedLanguage : humanizeLang;
+  const activeOpenSpec = getModelSpec(targetLang === 'tr' ? 'ekrem-tr' : 'hip-en');
+  const activeOpenState = browserModels[activeOpenSpec.id];
+  const openBlockedByWebGpu =
+    engine === 'open' && !neuralConfigured && targetLang === 'tr' && hasWebGpu === false;
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Editorial Hero Lead */}
@@ -390,7 +421,7 @@ export function StudioView({
             ))}
           </div>
 
-          {/* Engine segmented control: Hybrid (Gemini + neural loop) vs Open Model (HF Space) */}
+          {/* Engine segmented control: Hybrid (Gemini + neural loop) vs Open Model (browser or optional server) */}
           <div
             className="flex items-center gap-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-0.5 dark:border-[#27272A] dark:bg-[#0D0D0F]"
             role="group"
@@ -456,7 +487,7 @@ export function StudioView({
           <button
             type="button"
             onClick={onRunHumanize}
-            disabled={isHumanizing || !sourceText.trim() || (engine === 'open' && !neuralConfigured)}
+            disabled={isHumanizing || !sourceText.trim() || openBlockedByWebGpu}
             className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
           >
             <PenLine className="h-4 w-4" aria-hidden="true" />
@@ -467,19 +498,60 @@ export function StudioView({
       </div>
 
       {engine === 'open' && !neuralConfigured && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF3C7]/55 px-4 py-2.5 text-xs text-[#78350F] dark:border-[#F59E0B]/30 dark:bg-[#451A03]/35 dark:text-[#FDE68A]">
+        <div
+          className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+            openBlockedByWebGpu
+              ? 'border-[#D97706]/35 bg-[#FEF3C7]/55 text-[#78350F] dark:border-[#F59E0B]/30 dark:bg-[#451A03]/35 dark:text-[#FDE68A]'
+              : 'border-[#1D4ED8]/25 bg-[#EFF6FF]/65 text-[#1E3A8A] dark:border-[#3B82F6]/25 dark:bg-[#1E3A8A]/20 dark:text-[#BFDBFE]'
+          }`}
+        >
           <span>
-            {appLang === 'tr'
-              ? 'Açık Model modu (ekremcet/humanizer-tr ve authormist-originality) için ücretsiz 16 GB Hugging Face Space servisini bağlamanız gerekir.'
-              : 'Open Model mode (ekremcet/humanizer-tr and authormist-originality) requires connecting your free 16 GB Hugging Face Space.'}
+            {openBlockedByWebGpu
+              ? appLang === 'tr'
+                ? 'Türkçe Açık Model (Humanizer TR · 1,52 GB) için WebGPU destekli güncel Chrome veya Edge gerekir. İndirme olmadan Hibrit (Gemini) moduyla devam edebilirsiniz.'
+                : 'Turkish Open Model (Humanizer TR · 1.52 GB) requires a WebGPU-capable browser (recent Chrome or Edge). Use Hybrid (Gemini) mode without downloading.'
+              : appLang === 'tr'
+                ? `Açık Model tarayıcınızda ücretsiz çalışır: ${
+                    targetLang === 'tr'
+                      ? 'Humanizer TR · Qwen3-1.7B (1,52 GB, WebGPU)'
+                      : 'HIP Qwen3-0.6B (371 MB, WebGPU / WASM)'
+                  } — ${
+                    activeOpenState.status === 'ready'
+                      ? 'bellekte hazır.'
+                      : activeOpenState.status === 'cached'
+                        ? 'önbellekte hazır (tekrar indirilmez).'
+                        : 'ilk çalıştırmada tarayıcınıza bir kez indirilir.'
+                  }`
+                : `Open Model runs free inside your browser: ${
+                    targetLang === 'tr'
+                      ? 'Humanizer TR · Qwen3-1.7B (1.52 GB, WebGPU)'
+                      : 'HIP Qwen3-0.6B (371 MB, WebGPU / WASM)'
+                  } — ${
+                    activeOpenState.status === 'ready'
+                      ? 'ready in memory.'
+                      : activeOpenState.status === 'cached'
+                        ? 'cached locally (no re-download).'
+                        : 'downloads once into your browser cache on first run.'
+                  }`}
           </span>
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
-          >
-            {appLang === 'tr' ? 'Ücretsiz kurulumu aç →' : 'Open free setup →'}
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {openBlockedByWebGpu && (
+              <button
+                type="button"
+                onClick={() => onChangeEngine('hybrid')}
+                className="font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
+              >
+                {appLang === 'tr' ? 'Hibrit moda geç' : 'Switch to Hybrid'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenBrowserModels}
+              className="font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
+            >
+              {appLang === 'tr' ? 'Modelleri yönet →' : 'Manage models →'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -559,6 +631,20 @@ export function StudioView({
           </div>
         )}
       </div>
+
+      {/* Collapsible Opt-In In-Browser Neural Models (WebGPU / WASM) */}
+      <BrowserModelsPanel
+        appLang={appLang}
+        isOpen={isBrowserModelsOpen}
+        onToggleOpen={onToggleBrowserModelsOpen}
+        models={browserModels}
+        hasWebGpu={hasWebGpu}
+        autoBrowserDetect={autoBrowserDetect}
+        onChangeAutoBrowserDetect={onChangeAutoBrowserDetect}
+        onLoadModel={onLoadBrowserModel}
+        onDeleteModel={onDeleteBrowserModel}
+        onClearAll={onClearAllBrowserModels}
+      />
 
       {errorMsg && (
         <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-[#B91C1C]/30 bg-[#B91C1C]/8 px-4 py-3 text-sm text-[#B91C1C] dark:border-[#EF4444]/30 dark:bg-[#EF4444]/10 dark:text-[#FCA5A5]">
@@ -738,13 +824,19 @@ export function StudioView({
             {isHumanizing ? (
               <div className="space-y-4 p-5" aria-busy="true">
                 <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-                  {engine === 'open'
-                    ? appLang === 'tr'
-                      ? 'Açık ağırlıklı model (Hugging Face Space) metni yeniden yazıyor ve nöral dedektörle doğruluyor — ücretsiz CPU üzerinde 30–60 saniye sürebilir...'
-                      : 'The open-weight model (Hugging Face Space) is rewriting your draft and verifying with neural detectors—this may take 30–60 seconds on free CPU...'
-                    : appLang === 'tr'
-                      ? 'Metin taranıyor, RAG referansları alınıyor ve doğal insan ritmiyle yeniden kuruluyor...'
-                      : 'Scanning text, retrieving style exemplars, and drafting natural prose...'}
+                  {humanizeStageNote
+                    ? humanizeStageNote
+                    : engine === 'open'
+                      ? !neuralConfigured
+                        ? appLang === 'tr'
+                          ? 'Açık ağırlıklı model tarayıcınızda çalışıyor — cihaz donanımına göre 15–60 saniye sürebilir...'
+                          : 'The open-weight model is running inside your browser—this may take 15–60 seconds depending on your device...'
+                        : appLang === 'tr'
+                          ? 'Açık ağırlıklı model sunucuda metni yeniden yazıyor ve nöral dedektörle doğruluyor — CPU üzerinde 30–60 saniye sürebilir...'
+                          : 'The open-weight model is rewriting your draft on the server and verifying with neural detectors—this may take 30–60 seconds on CPU...'
+                      : appLang === 'tr'
+                        ? 'Metin taranıyor, RAG referansları alınıyor ve doğal insan ritmiyle yeniden kuruluyor...'
+                        : 'Scanning text, retrieving style exemplars, and drafting natural prose...'}
                 </p>
                 <div className="h-4 w-11/12 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-full animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
@@ -757,7 +849,46 @@ export function StudioView({
             ) : outputView === 'rag' ? (
               <div className="max-h-[460px] min-h-[380px] space-y-5 overflow-y-auto p-5 text-[#18181B] dark:text-[#F4F4F0]">
                 {!ragContext ? (
-                  <p className="text-sm text-[#6B6B68] dark:text-[#A1A1AA]">{t.metrics.ragEmpty}</p>
+                  <div className="space-y-3">
+                    {(sourceNeuralAudit || outputNeuralAudit || generatorModel) && (
+                      <div className="border-b border-[#E4E4DF] pb-3 dark:border-[#27272A]">
+                        {(sourceNeuralAudit || outputNeuralAudit) && (
+                          <p className="font-mono-tabular text-xs text-[#1D4ED8] dark:text-[#93C5FD]">
+                            {(outputNeuralAudit ?? sourceNeuralAudit)!.runtime === 'browser'
+                              ? appLang === 'tr'
+                                ? 'Tarayıcı nöral dedektörü'
+                                : 'In-browser neural detector'
+                              : appLang === 'tr'
+                                ? 'Nöral dedektör'
+                                : 'Neural detectors'}
+                            :{' '}
+                            {(outputNeuralAudit ?? sourceNeuralAudit)!.engines
+                              .map((eng) => {
+                                const prev = sourceNeuralAudit?.engines.find(
+                                  (s) => s.label === eng.label
+                                );
+                                return prev && outputNeuralAudit
+                                  ? `${eng.label} ${prev.aiPct}% → ${eng.aiPct}%`
+                                  : `${eng.label} ${eng.aiPct}%`;
+                              })
+                              .join(' · ')}
+                          </p>
+                        )}
+                        {generatorModel && (
+                          <p className="mt-1 font-mono-tabular text-xs text-[#15803D] dark:text-[#4ADE80]">
+                            {appLang === 'tr' ? 'Üretim modeli' : 'Generator model'}: {generatorModel}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <p className="text-sm text-[#6B6B68] dark:text-[#A1A1AA]">
+                      {humanizedText.trim() && engine === 'open'
+                        ? appLang === 'tr'
+                          ? 'Bu çıktı sunucu kullanmadan doğrudan tarayıcınızdaki açık ağırlıklı modelle üretildi; bu nedenle RAG sunucu pasajı çekilmedi.'
+                          : 'This draft was generated directly in your browser by the open-weight model without calling the RAG backend.'
+                        : t.metrics.ragEmpty}
+                    </p>
+                  </div>
                 ) : (
                   <>
                     <div className="border-b border-[#E4E4DF] pb-3 dark:border-[#27272A]">
@@ -1040,6 +1171,11 @@ export function StudioView({
                 <span aria-hidden="true">·</span>
                 <span className={getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass}>
                   {outputMetrics.estimatedAiSignalPct}%
+                  {outputMetrics.scoreSource === 'neural'
+                    ? appLang === 'tr'
+                      ? ' (nöral)'
+                      : ' (neural)'
+                    : ''}
                 </span>
               </div>
             )}
@@ -1053,15 +1189,32 @@ export function StudioView({
           {ragContext?.fidelityNote && (
             <div className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF3C7]/55 px-4 py-3 text-xs leading-relaxed text-[#78350F] dark:border-[#F59E0B]/30 dark:bg-[#451A03]/35 dark:text-[#FDE68A]">
               <span>{ragContext.fidelityNote}</span>
-              {!neuralConfigured && (
+              {!outputNeuralAudit && !neuralConfigured && (
                 <button
                   type="button"
-                  onClick={onOpenSetup}
+                  onClick={onOpenBrowserModels}
                   className="shrink-0 font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
                 >
-                  {appLang === 'tr' ? 'HF Space kurulumu →' : 'HF Space setup →'}
+                  {appLang === 'tr' ? 'Tarayıcı modelini aç →' : 'Open browser models →'}
                 </button>
               )}
+            </div>
+          )}
+
+          {!ragContext && !outputNeuralAudit && (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] px-4 py-2.5 text-xs text-[#52525B] dark:border-[#27272A] dark:bg-[#151518] dark:text-[#A1A1AA]">
+              <span>
+                {appLang === 'tr'
+                  ? 'Gerçek nöral YZ skoru almak için yukarıdaki panelden SlopTotal mmBERT dedektörünü (326 MB) bir kez tarayıcınıza indirebilirsiniz.'
+                  : 'Download SlopTotal mmBERT (326 MB) once from the panel above to get a real neural AI score for this output.'}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenBrowserModels}
+                className="shrink-0 font-semibold text-[#1D4ED8] underline underline-offset-2 cursor-pointer hover:opacity-80 dark:text-[#93C5FD]"
+              >
+                {appLang === 'tr' ? 'Dedektörü indir →' : 'Download detector →'}
+              </button>
             </div>
           )}
 
@@ -1069,12 +1222,20 @@ export function StudioView({
             <div className="p-5">
               <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
                 {outputMetrics.scoreSource === 'neural'
-                  ? appLang === 'tr'
-                    ? 'Nöral Dedektör YZ Skoru'
-                    : 'Neural AI Detector Score'
-                  : appLang === 'tr'
-                    ? 'Yüzeysel RAG Tahmini'
-                    : 'Surface RAG Estimate'}
+                  ? outputNeuralAudit?.runtime === 'browser'
+                    ? appLang === 'tr'
+                      ? 'Tarayıcı Nöral Dedektörü'
+                      : 'In-Browser Neural Score'
+                    : appLang === 'tr'
+                      ? 'Nöral Dedektör YZ Skoru'
+                      : 'Neural AI Detector Score'
+                  : ragContext?.outputAudit
+                    ? appLang === 'tr'
+                      ? 'Yüzeysel RAG Tahmini'
+                      : 'Surface RAG Estimate'
+                    : appLang === 'tr'
+                      ? 'Yüzeysel Üslup Tahmini'
+                      : 'Surface Style Estimate'}
               </p>
               {(() => {
                 const delta = outputMetrics.estimatedAiSignalPct - sourceMetrics.estimatedAiSignalPct;
@@ -1212,9 +1373,13 @@ export function StudioView({
 
           <p className="mt-2.5 text-xs leading-relaxed text-[#6B6B68] dark:text-[#A1A1AA]">
             {outputMetrics.scoreSource === 'neural'
-              ? appLang === 'tr'
-                ? 'Not: Bu skorlar Hugging Face Space üzerinde çalışan açık kaynaklı nöral dedektörlerden (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk) alınır; hiçbir araç ticari dedektörlerde %0 garantisi vermez. Kritik teslimlerde son okumayı elle yapın.'
-                : 'Note: Scores come from open-source neural detectors running on your Hugging Face Space (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk). No tool guarantees 0% on commercial detectors—review critical drafts by hand.'
+              ? outputNeuralAudit?.runtime === 'browser'
+                ? appLang === 'tr'
+                  ? 'Not: Bu skorlar doğrudan tarayıcınızda çalışan açık kaynaklı nöral dedektörlerden (SlopTotal mmBERT / TMR RoBERTa) alınır; metin bu adım için dış sunucuya gönderilmez. Hiçbir araç ticari dedektörlerde %0 garantisi vermez.'
+                  : 'Note: Scores come from open-source neural detectors running locally in your browser (SlopTotal mmBERT / TMR RoBERTa); no text is sent to a detector server. No tool guarantees 0% on commercial detectors.'
+                : appLang === 'tr'
+                  ? 'Not: Bu skorlar bağlı sunucu üzerinde çalışan açık kaynaklı nöral dedektörlerden (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk) alınır; hiçbir araç ticari dedektörlerde %0 garantisi vermez. Kritik teslimlerde son okumayı elle yapın.'
+                  : 'Note: Scores come from open-source neural detectors running on your connected model server (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk). No tool guarantees 0% on commercial detectors—review critical drafts by hand.'
               : t.metrics.disclaimer}
           </p>
 
@@ -1225,13 +1390,15 @@ export function StudioView({
                 <h2 className="text-xs font-semibold text-[#18181B] dark:text-[#F4F4F0]">
                   {t.metrics.corpusCompareTitle} ({outputMetrics.detectedLanguage.toUpperCase()})
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => setOutputView('rag')}
-                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer dark:text-[#93C5FD]"
-                >
-                  {appLang === 'tr' ? 'Kullanılan RAG pasajlarını gör →' : 'Inspect RAG exemplars →'}
-                </button>
+                {ragContext && (
+                  <button
+                    type="button"
+                    onClick={() => setOutputView('rag')}
+                    className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer dark:text-[#93C5FD]"
+                  >
+                    {appLang === 'tr' ? 'Kullanılan RAG pasajlarını gör →' : 'Inspect RAG exemplars →'}
+                  </button>
+                )}
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">

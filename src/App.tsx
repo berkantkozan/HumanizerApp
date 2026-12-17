@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { DocumentsView } from './components/DocumentsView';
 import { ExportDrawer } from './components/ExportDrawer';
@@ -13,11 +13,33 @@ import {
   signOutGoogleDrive,
 } from './lib/driveAuth';
 import { apiUrl } from './lib/api';
+import {
+  detectWithBrowserModels,
+  humanizeWithBrowserModel,
+  loadBrowserModel,
+  subscribeModelProgress,
+  unloadBrowserModel,
+} from './lib/browserNeuralClient';
+import {
+  BROWSER_MODEL_SPECS,
+  checkWebGpuSupport,
+  clearAllBrowserModelCaches,
+  createInitialBrowserModelStates,
+  deleteBrowserModelFromCache,
+  inspectCachedBrowserModels,
+} from './lib/browserNeuralConfig';
 import { TRANSLATIONS } from './lib/i18n';
 import { SAMPLE_PRESETS } from './lib/presets';
-import { splitParagraphs } from './shared/stylometry';
+import {
+  analyzeStylometry,
+  buildDeterministicChangeNotes,
+  detectTextLanguage,
+  splitParagraphs,
+} from './shared/stylometry';
 import type {
   AppLanguage,
+  BrowserModelId,
+  BrowserModelState,
   HumanizeEngine,
   HumanizeLanguage,
   HumanizeResponse,
@@ -35,6 +57,7 @@ import type {
 
 const SESSIONS_STORAGE_KEY = 'kalem-sessions-v1';
 const VOICE_SAMPLE_STORAGE_KEY = 'kalem-voice-sample-v1';
+const AUTO_BROWSER_DETECT_KEY = 'kalem-auto-browser-detect';
 
 function loadSavedSessions(): StudioSession[] {
   try {
@@ -91,6 +114,35 @@ export default function App() {
   const [rerollingParagraphIndex, setRerollingParagraphIndex] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [neuralCapabilities, setNeuralCapabilities] = useState<NeuralEngineCapabilities | null>(null);
+  const [humanizeStageNote, setHumanizeStageNote] = useState<string | null>(null);
+
+  // Opt-in in-browser ONNX neural models (never downloaded automatically)
+  const [browserModels, setBrowserModels] = useState<Record<BrowserModelId, BrowserModelState>>(() =>
+    createInitialBrowserModelStates()
+  );
+  const browserModelsRef = useRef<Record<BrowserModelId, BrowserModelState>>(browserModels);
+  const [hasWebGpu, setHasWebGpu] = useState<boolean | null>(null);
+  const [isBrowserModelsOpen, setIsBrowserModelsOpen] = useState(false);
+  const [autoBrowserDetect, setAutoBrowserDetect] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_BROWSER_DETECT_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const updateBrowserModels = (
+    updater: (
+      prev: Record<BrowserModelId, BrowserModelState>
+    ) => Record<BrowserModelId, BrowserModelState>
+  ) => {
+    setBrowserModels((prev) => {
+      const next = updater(prev);
+      browserModelsRef.current = next;
+      return next;
+    });
+  };
 
   const [sourceMetricsOverride, setSourceMetricsOverride] = useState<StylometricMetrics | undefined>();
   const [outputMetricsOverride, setOutputMetricsOverride] = useState<StylometricMetrics | undefined>();
@@ -125,8 +177,37 @@ export default function App() {
   };
 
   useEffect(() => {
-    // Pre-warm remote backend (and trigger HF Space wake-up if configured)
+    // Pre-warm remote backend (and trigger optional HF Space wake-up if configured)
     refreshCapabilities(false);
+
+    // Inspect WebGPU support & already-cached browser ONNX models (no network download)
+    checkWebGpuSupport().then(setHasWebGpu);
+    inspectCachedBrowserModels().then((cached) => {
+      updateBrowserModels((prev) => {
+        const next = { ...prev };
+        for (const spec of BROWSER_MODEL_SPECS) {
+          if (cached[spec.id] && next[spec.id].status === 'idle') {
+            next[spec.id] = { status: 'cached', progress: 100 };
+          }
+        }
+        return next;
+      });
+    });
+
+    const unsubProgress = subscribeModelProgress((ev) => {
+      updateBrowserModels((prev) => ({
+        ...prev,
+        [ev.modelId]: {
+          ...prev[ev.modelId],
+          status: 'loading',
+          progress: ev.progress,
+          loadedMb: ev.loadedMb,
+          totalMb: ev.totalMb,
+          file: ev.file,
+          error: undefined,
+        },
+      }));
+    });
 
     const unsubscribe = initDriveAuth(
       (signedInUser, accessToken) => {
@@ -138,7 +219,10 @@ export default function App() {
         setDriveToken(null);
       }
     );
-    return unsubscribe;
+    return () => {
+      unsubProgress();
+      unsubscribe();
+    };
   }, []);
 
   const handleToggleTheme = () => {
@@ -189,13 +273,109 @@ export default function App() {
     }
   };
 
+  const handleChangeAutoBrowserDetect = (val: boolean) => {
+    setAutoBrowserDetect(val);
+    try {
+      localStorage.setItem(AUTO_BROWSER_DETECT_KEY, val ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleOpenBrowserModels = () => {
+    setActiveSection('studio');
+    setIsBrowserModelsOpen(true);
+    setTimeout(() => {
+      document.getElementById('browser-models-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 60);
+  };
+
+  const handleLoadBrowserModel = async (id: BrowserModelId): Promise<boolean> => {
+    const current = browserModelsRef.current[id];
+    if (current.status === 'ready') return true;
+    const wasCached = current.status === 'cached';
+    updateBrowserModels((prev) => ({
+      ...prev,
+      [id]: { status: 'loading', progress: wasCached ? 12 : 0, error: undefined },
+    }));
+    try {
+      const res = await loadBrowserModel(id);
+      updateBrowserModels((prev) => ({
+        ...prev,
+        [id]: { status: 'ready', progress: 100, backend: res.backend },
+      }));
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Model load failed.';
+      updateBrowserModels((prev) => ({
+        ...prev,
+        [id]: { status: 'error', progress: 0, error: message },
+      }));
+      return false;
+    }
+  };
+
+  const handleDeleteBrowserModel = async (id: BrowserModelId) => {
+    await unloadBrowserModel(id).catch(() => {});
+    await deleteBrowserModelFromCache(id);
+    updateBrowserModels((prev) => ({
+      ...prev,
+      [id]: { status: 'idle', progress: 0 },
+    }));
+  };
+
+  const handleClearAllBrowserModels = async () => {
+    await Promise.allSettled(BROWSER_MODEL_SPECS.map((s) => unloadBrowserModel(s.id)));
+    await clearAllBrowserModelCaches();
+    const fresh = createInitialBrowserModelStates();
+    browserModelsRef.current = fresh;
+    setBrowserModels(fresh);
+  };
+
+  /** Loads detectors that are ALREADY ready or cached in this browser — never downloads silently. */
+  const ensureBrowserDetectorsForLang = async (lang: 'tr' | 'en'): Promise<boolean> => {
+    const candidates: BrowserModelId[] = lang === 'en' ? ['sloptotal', 'tmr'] : ['sloptotal'];
+    for (const id of candidates) {
+      const st = browserModelsRef.current[id].status;
+      if (st === 'cached') {
+        await handleLoadBrowserModel(id);
+      }
+    }
+    return candidates.some((id) => browserModelsRef.current[id].status === 'ready');
+  };
+
   const handleScanSource = async () => {
     if (!sourceText.trim()) return;
     setIsScanningSource(true);
     setErrorMsg(null);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 60000);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
+      const targetLang = humanizeLang !== 'auto' ? humanizeLang : detectTextLanguage(sourceText);
+      if (!neuralCapabilities?.configured && autoBrowserDetect) {
+        const hasLocalDetector = await ensureBrowserDetectorsForLang(targetLang);
+        if (hasLocalDetector) {
+          const neural = await detectWithBrowserModels({
+            text: sourceText,
+            lang: targetLang,
+            includeParagraphs: true,
+          });
+          const audit = analyzeStylometry(sourceText, targetLang);
+          setSourceMetricsOverride({
+            ...audit.metrics,
+            estimatedAiSignalPct: neural.aiPct,
+            scoreSource: 'neural',
+          });
+          setSourceFindingsOverride(audit.findings);
+          setSourceNeuralAudit(neural);
+          return;
+        }
+      }
+
+      timeoutId = setTimeout(() => controller.abort(), 60000);
       const res = await fetch(apiUrl('/api/analyze'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -210,8 +390,8 @@ export default function App() {
       if (!ct.includes('application/json')) {
         throw new Error(
           appLang === 'tr'
-            ? 'Tarama için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın.'
-            : 'Connect your live backend URL in the Open Source tab to scan text.'
+            ? 'Tarama için Tarayıcı Nöral Modelleri panelinden SlopTotal indirin veya Açık Kaynak sekmesinden canlı sunucu adresini bağlayın.'
+            : 'Download SlopTotal in the In-Browser Neural Models panel, or connect your live backend URL in the Open Source tab.'
         );
       }
       const data = await res.json();
@@ -223,14 +403,14 @@ export default function App() {
       if (err instanceof Error && err.name === 'AbortError') {
         setErrorMsg(
           appLang === 'tr'
-            ? 'Tarama zaman aşımına uğradı. Hugging Face Space uyanıyor olabilir; birazdan tekrar deneyin.'
-            : 'Scan timed out. Your Hugging Face Space may be waking up—please retry shortly.'
+            ? 'Tarama zaman aşımına uğradı. Sunucu uyanıyor olabilir; birazdan tekrar deneyin.'
+            : 'Scan timed out. The server may be waking up—please retry shortly.'
         );
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while scanning.');
       }
     } finally {
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
       setIsScanningSource(false);
     }
   };
@@ -239,6 +419,7 @@ export default function App() {
     if (!sourceText.trim()) return;
     setIsHumanizing(true);
     setErrorMsg(null);
+    setHumanizeStageNote(null);
     setSourceMetricsOverride(undefined);
     setOutputMetricsOverride(undefined);
     setSourceFindingsOverride(undefined);
@@ -249,9 +430,239 @@ export default function App() {
     setRagContext(undefined);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), engine === 'open' ? 180000 : 110000);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
     try {
+      const targetLang = humanizeLang !== 'auto' ? humanizeLang : detectTextLanguage(sourceText);
+      const browserHumanizerId: BrowserModelId = targetLang === 'tr' ? 'ekrem-tr' : 'hip-en';
+      const useBrowserOpen =
+        engine === 'open' &&
+        (!neuralCapabilities?.configured ||
+          browserModelsRef.current[browserHumanizerId].status === 'ready');
+
+      // Branch A: Open-weight model running directly inside the user's browser (offline-capable)
+      if (useBrowserOpen) {
+        if (browserHumanizerId === 'ekrem-tr' && hasWebGpu === false) {
+          throw new Error(
+            appLang === 'tr'
+              ? 'Humanizer TR (Qwen3-1.7B, 1,52 GB) için WebGPU destekli güncel Chrome veya Edge gerekir. Hibrit (Gemini) moduyla devam edebilirsiniz.'
+              : 'Humanizer TR (Qwen3-1.7B, 1.52 GB) requires a WebGPU-capable browser (recent Chrome or Edge). Switch to Hybrid (Gemini) mode instead.'
+          );
+        }
+
+        if (browserModelsRef.current[browserHumanizerId].status !== 'ready') {
+          setIsBrowserModelsOpen(true);
+          setHumanizeStageNote(
+            appLang === 'tr'
+              ? 'Açık ağırlıklı model tarayıcınıza hazırlanıyor (ilerleme yukarıdaki panelde)...'
+              : 'Preparing the open-weight model in your browser (see progress bar above)...'
+          );
+          const loaded = await handleLoadBrowserModel(browserHumanizerId);
+          if (!loaded) {
+            const rawErr = browserModelsRef.current[browserHumanizerId].error || '';
+            throw new Error(
+              rawErr.includes('WEBGPU_REQUIRED')
+                ? appLang === 'tr'
+                  ? 'Bu model için WebGPU destekli tarayıcı (Chrome veya Edge) gerekir.'
+                  : 'This model requires a WebGPU-capable browser (Chrome or Edge).'
+                : rawErr ||
+                    (appLang === 'tr'
+                      ? 'Tarayıcı modeli indirilemedi veya yüklenemedi.'
+                      : 'Could not download or initialize the browser model.')
+            );
+          }
+        }
+
+        let srcNeural: NeuralAuditSnapshot | undefined;
+        let hasDetector = false;
+        if (autoBrowserDetect) {
+          setHumanizeStageNote(
+            appLang === 'tr'
+              ? 'Önbellekteki tarayıcı dedektörü kontrol ediliyor...'
+              : 'Checking cached in-browser detectors...'
+          );
+          hasDetector = await ensureBrowserDetectorsForLang(targetLang);
+          if (hasDetector) {
+            setHumanizeStageNote(
+              appLang === 'tr'
+                ? 'Kaynak metin tarayıcı dedektörüyle taranıyor...'
+                : 'Scanning source text with in-browser detector...'
+            );
+            try {
+              srcNeural = await detectWithBrowserModels({
+                text: sourceText,
+                lang: targetLang,
+                includeParagraphs: true,
+              });
+            } catch {
+              srcNeural = undefined;
+              hasDetector = false;
+            }
+          }
+        }
+
+        setHumanizeStageNote(
+          appLang === 'tr'
+            ? 'Açık ağırlıklı model tarayıcınızda yeniden yazıyor...'
+            : 'Open-weight model is rewriting inside your browser...'
+        );
+        const gen = await humanizeWithBrowserModel(
+          { text: sourceText, lang: targetLang, depth },
+          ({ chunkIndex, totalChunks }) => {
+            setHumanizeStageNote(
+              appLang === 'tr'
+                ? `Tarayıcı modeli yeniden yazıyor (${chunkIndex}/${totalChunks})...`
+                : `Rewriting in browser (${chunkIndex}/${totalChunks})...`
+            );
+          }
+        );
+
+        let finalText = gen.text;
+        let outNeural: NeuralAuditSnapshot | undefined;
+        if (hasDetector) {
+          setHumanizeStageNote(
+            appLang === 'tr'
+              ? 'Çıktı tarayıcı dedektörüyle doğrulanıyor...'
+              : 'Verifying output with in-browser detector...'
+          );
+          try {
+            outNeural = await detectWithBrowserModels({
+              text: finalText,
+              lang: targetLang,
+              includeParagraphs: true,
+            });
+          } catch {
+            outNeural = undefined;
+          }
+
+          if (outNeural && depth === 'deep' && sourceText.length <= 2400 && outNeural.aiPct >= 42) {
+            setHumanizeStageNote(
+              appLang === 'tr'
+                ? 'Derin mod: alternatif yeniden yazım deneniyor...'
+                : 'Deep mode: trying an alternate rewrite...'
+            );
+            try {
+              const altGen = await humanizeWithBrowserModel(
+                {
+                  text: sourceText,
+                  lang: targetLang,
+                  depth,
+                  seed: Math.floor(Math.random() * 1e9),
+                },
+                ({ chunkIndex, totalChunks }) => {
+                  setHumanizeStageNote(
+                    appLang === 'tr'
+                      ? `Alternatif geçiş (${chunkIndex}/${totalChunks})...`
+                      : `Alternate pass (${chunkIndex}/${totalChunks})...`
+                  );
+                }
+              );
+              if (altGen.text.trim()) {
+                const altNeural = await detectWithBrowserModels({
+                  text: altGen.text,
+                  lang: targetLang,
+                  includeParagraphs: true,
+                });
+                if (altNeural.aiPct < outNeural.aiPct) {
+                  finalText = altGen.text;
+                  outNeural = altNeural;
+                }
+              }
+            } catch {
+              // Keep primary browser generation if alternate pass fails
+            }
+          }
+        }
+
+        const sourceAudit = analyzeStylometry(sourceText, targetLang);
+        const outputAudit = analyzeStylometry(finalText, targetLang, sourceText);
+        const srcMetrics: StylometricMetrics = srcNeural
+          ? { ...sourceAudit.metrics, estimatedAiSignalPct: srcNeural.aiPct, scoreSource: 'neural' }
+          : sourceAudit.metrics;
+        const outMetrics: StylometricMetrics = outNeural
+          ? { ...outputAudit.metrics, estimatedAiSignalPct: outNeural.aiPct, scoreSource: 'neural' }
+          : outputAudit.metrics;
+
+        const notes = buildDeterministicChangeNotes({
+          lang: targetLang,
+          sourceFindings: sourceAudit.findings,
+          outputFindings: outputAudit.findings,
+          sourceMetrics: srcMetrics,
+          outputMetrics: outMetrics,
+          sourceNeural: srcNeural,
+          outputNeural: outNeural,
+          generatorModel: gen.model,
+          semanticDeAnchored: false,
+          usedPersonalVoice: false,
+        });
+
+        setHumanizedText(finalText);
+        setSourceMetricsOverride(srcMetrics);
+        setOutputMetricsOverride(outMetrics);
+        setSourceFindingsOverride(sourceAudit.findings);
+        setOutputFindingsOverride(outputAudit.findings);
+        setSourceNeuralAudit(srcNeural);
+        setOutputNeuralAudit(outNeural);
+        setGeneratorModel(gen.model);
+        setChangeNotes(notes);
+        setRagContext(undefined);
+
+        saveSessionToHistory({
+          id: `${Date.now()}`,
+          title: documentTitle.trim() || finalText.slice(0, 48),
+          sourceText,
+          humanizedText: finalText,
+          language: humanizeLang,
+          register,
+          depth,
+          engine: 'open',
+          preserveCitations,
+          sourceMetrics: srcMetrics,
+          outputMetrics: outMetrics,
+          sourceFindings: sourceAudit.findings,
+          outputFindings: outputAudit.findings,
+          sourceNeuralAudit: srcNeural,
+          outputNeuralAudit: outNeural,
+          generatorModel: gen.model,
+          changeNotes: notes,
+          updatedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Branch B: Hybrid (Gemini) or configured server-side Open Model
+      let clientSrcNeural: NeuralAuditSnapshot | undefined;
+      if (!neuralCapabilities?.configured && autoBrowserDetect) {
+        const hasLocalDetector = await ensureBrowserDetectorsForLang(targetLang);
+        if (hasLocalDetector) {
+          setHumanizeStageNote(
+            appLang === 'tr'
+              ? 'Kaynak metin tarayıcı dedektörüyle taranıyor...'
+              : 'Scanning source text with in-browser detector...'
+          );
+          try {
+            clientSrcNeural = await detectWithBrowserModels({
+              text: sourceText,
+              lang: targetLang,
+              includeParagraphs: true,
+            });
+          } catch {
+            clientSrcNeural = undefined;
+          }
+        }
+      }
+
+      setHumanizeStageNote(
+        engine === 'open'
+          ? appLang === 'tr'
+            ? 'Sunucudaki açık ağırlıklı model metni yeniden yazıyor...'
+            : 'The server open-weight model is rewriting your draft...'
+          : appLang === 'tr'
+            ? 'Metin taranıyor, RAG referansları alınıyor ve doğal insan ritmiyle yeniden kuruluyor...'
+            : 'Scanning text, retrieving style exemplars, and drafting natural prose...'
+      );
+
+      timeoutId = setTimeout(() => controller.abort(), engine === 'open' ? 180000 : 110000);
       const res = await fetch(apiUrl('/api/humanize'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -264,14 +675,18 @@ export default function App() {
           engine,
           preserveCitations,
           userVoiceSample: userVoiceSample.trim() || undefined,
+          clientSourceNeuralAudit: clientSrcNeural,
         }),
       });
+      clearTimeout(timeoutId);
+      timeoutId = undefined;
+
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         throw new Error(
           appLang === 'tr'
-            ? 'Statik GitHub Pages ortamında yapay zekâ motoru için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın.'
-            : 'Static host detected. Connect your live backend server URL in the Open Source tab to run AI humanization.'
+            ? 'Statik sunucuda Hibrit motor için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın veya Açık Model ile tarayıcınızda çalıştırın.'
+            : 'Static host detected. Connect your live backend URL in the Open Source tab for Hybrid mode, or use Open Model directly in your browser.'
         );
       }
       const data = await res.json();
@@ -279,35 +694,156 @@ export default function App() {
         throw new Error(data.error || 'Humanization failed');
       }
       const typed = data as HumanizeResponse;
-      setHumanizedText(typed.humanizedText);
-      setSourceMetricsOverride(typed.sourceMetrics);
-      setOutputMetricsOverride(typed.outputMetrics);
+
+      let finalText = typed.humanizedText;
+      let finalSourceMetrics = typed.sourceMetrics;
+      let finalOutputMetrics = typed.outputMetrics;
+      let finalOutputFindings = typed.outputFindings;
+      let finalSourceNeural = typed.sourceNeuralAudit;
+      let finalOutputNeural = typed.outputNeuralAudit;
+      let finalNotes = typed.changeNotes || [];
+      let finalRagContext = typed.ragContext;
+
+      if (clientSrcNeural && !typed.outputNeuralAudit && finalText.trim()) {
+        setHumanizeStageNote(
+          appLang === 'tr'
+            ? 'Çıktı tarayıcı dedektörüyle doğrulanıyor...'
+            : 'Verifying output with in-browser detector...'
+        );
+        try {
+          let outNeural = await detectWithBrowserModels({
+            text: finalText,
+            lang: typed.detectedLanguage,
+            includeParagraphs: true,
+          });
+          const repairThreshold = depth === 'deep' ? 32 : 42;
+          if (
+            depth !== 'light' &&
+            outNeural.aiPct >= repairThreshold &&
+            finalText.trim() !== sourceText.trim()
+          ) {
+            setHumanizeStageNote(
+              appLang === 'tr'
+                ? 'Tarayıcı dedektörü yüksek sinyal gördü — hedefli onarım geçişi çalıştırılıyor...'
+                : 'Browser detector flagged high signal — running a targeted repair pass...'
+            );
+            const repairCtrl = new AbortController();
+            const repairTimer = setTimeout(() => repairCtrl.abort(), 70000);
+            try {
+              const repRes = await fetch(apiUrl('/api/humanize/repair'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: repairCtrl.signal,
+                body: JSON.stringify({
+                  sourceText,
+                  draftText: finalText,
+                  language: typed.detectedLanguage,
+                  register,
+                  depth,
+                  preserveCitations,
+                  userVoiceSample: userVoiceSample.trim() || undefined,
+                  outputNeuralAudit: outNeural,
+                }),
+              });
+              if (repRes.ok) {
+                const rep = (await repRes.json()) as {
+                  repairedText?: string;
+                  fidelityOk?: boolean;
+                };
+                if (rep.fidelityOk && rep.repairedText?.trim()) {
+                  const repNeural = await detectWithBrowserModels({
+                    text: rep.repairedText,
+                    lang: typed.detectedLanguage,
+                    includeParagraphs: true,
+                  });
+                  if (repNeural.aiPct < outNeural.aiPct) {
+                    finalText = rep.repairedText;
+                    outNeural = repNeural;
+                    const repairedAudit = analyzeStylometry(
+                      finalText,
+                      typed.detectedLanguage,
+                      sourceText
+                    );
+                    finalOutputMetrics = repairedAudit.metrics;
+                    finalOutputFindings = repairedAudit.findings;
+                  }
+                }
+              }
+            } catch {
+              // Keep initial draft if targeted repair fails or times out
+            } finally {
+              clearTimeout(repairTimer);
+            }
+          }
+
+          finalSourceNeural = clientSrcNeural;
+          finalOutputNeural = outNeural;
+          finalSourceMetrics = {
+            ...finalSourceMetrics,
+            estimatedAiSignalPct: clientSrcNeural.aiPct,
+            scoreSource: 'neural',
+          };
+          finalOutputMetrics = {
+            ...finalOutputMetrics,
+            estimatedAiSignalPct: outNeural.aiPct,
+            scoreSource: 'neural',
+          };
+          finalNotes = buildDeterministicChangeNotes({
+            lang: typed.detectedLanguage,
+            sourceFindings: typed.sourceFindings,
+            outputFindings: finalOutputFindings,
+            sourceMetrics: finalSourceMetrics,
+            outputMetrics: finalOutputMetrics,
+            sourceRag: typed.ragContext?.sourceAudit,
+            outputRag: typed.ragContext?.outputAudit,
+            sourceNeural: clientSrcNeural,
+            outputNeural: outNeural,
+            generatorModel: typed.generatorModel,
+            semanticDeAnchored: Boolean(typed.ragContext?.semanticDeAnchored),
+            usedPersonalVoice: Boolean(typed.ragContext?.usedPersonalVoice),
+          });
+          if (
+            finalRagContext?.fidelityNote &&
+            /HF Space|Tarayıcı Nöral|yüzeysel|heuristic|surface-only/i.test(
+              finalRagContext.fidelityNote
+            )
+          ) {
+            finalRagContext = { ...finalRagContext, fidelityNote: undefined };
+          }
+        } catch {
+          // Keep server response unchanged if client detector scoring fails
+        }
+      }
+
+      setHumanizedText(finalText);
+      setSourceMetricsOverride(finalSourceMetrics);
+      setOutputMetricsOverride(finalOutputMetrics);
       setSourceFindingsOverride(typed.sourceFindings);
-      setOutputFindingsOverride(typed.outputFindings);
-      setSourceNeuralAudit(typed.sourceNeuralAudit);
-      setOutputNeuralAudit(typed.outputNeuralAudit);
+      setOutputFindingsOverride(finalOutputFindings);
+      setSourceNeuralAudit(finalSourceNeural);
+      setOutputNeuralAudit(finalOutputNeural);
       setGeneratorModel(typed.generatorModel);
-      setChangeNotes(typed.changeNotes || []);
-      setRagContext(typed.ragContext);
+      setChangeNotes(finalNotes);
+      setRagContext(finalRagContext);
 
       saveSessionToHistory({
         id: `${Date.now()}`,
-        title: documentTitle.trim() || typed.humanizedText.slice(0, 48),
+        title: documentTitle.trim() || finalText.slice(0, 48),
         sourceText,
-        humanizedText: typed.humanizedText,
+        humanizedText: finalText,
         language: humanizeLang,
         register,
         depth,
         engine: typed.engineUsed ?? engine,
         preserveCitations,
-        sourceMetrics: typed.sourceMetrics,
-        outputMetrics: typed.outputMetrics,
+        sourceMetrics: finalSourceMetrics,
+        outputMetrics: finalOutputMetrics,
         sourceFindings: typed.sourceFindings,
-        outputFindings: typed.outputFindings,
-        sourceNeuralAudit: typed.sourceNeuralAudit,
-        outputNeuralAudit: typed.outputNeuralAudit,
+        outputFindings: finalOutputFindings,
+        sourceNeuralAudit: finalSourceNeural,
+        outputNeuralAudit: finalOutputNeural,
         generatorModel: typed.generatorModel,
-        changeNotes: typed.changeNotes,
+        changeNotes: finalNotes,
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -321,7 +857,8 @@ export default function App() {
         setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while humanizing.');
       }
     } finally {
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
+      setHumanizeStageNote(null);
       setIsHumanizing(false);
     }
   };
@@ -334,24 +871,60 @@ export default function App() {
     setRerollingParagraphIndex(paragraphIndex);
     setErrorMsg(null);
     try {
-      const res = await fetch(apiUrl('/api/humanize/paragraph'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paragraph: target,
-          language: humanizeLang === 'auto' ? undefined : humanizeLang,
-          register,
-          engine,
-          preserveCitations,
-          userVoiceSample: userVoiceSample.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not rewrite paragraph');
+      const targetLang = humanizeLang !== 'auto' ? humanizeLang : detectTextLanguage(target);
+      const browserHumanizerId: BrowserModelId = targetLang === 'tr' ? 'ekrem-tr' : 'hip-en';
+      const useBrowserOpen =
+        engine === 'open' &&
+        (!neuralCapabilities?.configured ||
+          browserModelsRef.current[browserHumanizerId].status === 'ready');
+
+      let rewritten: string;
+      if (useBrowserOpen) {
+        if (browserHumanizerId === 'ekrem-tr' && hasWebGpu === false) {
+          throw new Error(
+            appLang === 'tr'
+              ? 'Humanizer TR için WebGPU destekli tarayıcı (Chrome veya Edge) gerekir.'
+              : 'Humanizer TR requires a WebGPU-capable browser (Chrome or Edge).'
+          );
+        }
+        if (browserModelsRef.current[browserHumanizerId].status !== 'ready') {
+          setIsBrowserModelsOpen(true);
+          const ok = await handleLoadBrowserModel(browserHumanizerId);
+          if (!ok) {
+            throw new Error(
+              appLang === 'tr' ? 'Tarayıcı modeli yüklenemedi.' : 'Could not load browser model.'
+            );
+          }
+        }
+        const gen = await humanizeWithBrowserModel({
+          text: target,
+          lang: targetLang,
+          depth,
+          seed: Math.floor(Math.random() * 1e9),
+        });
+        rewritten = gen.text;
+      } else {
+        const res = await fetch(apiUrl('/api/humanize/paragraph'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            paragraph: target,
+            language: humanizeLang === 'auto' ? undefined : humanizeLang,
+            register,
+            engine,
+            preserveCitations,
+            userVoiceSample: userVoiceSample.trim() || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not rewrite paragraph');
+        }
+        rewritten = data.rewrittenParagraph;
       }
+
       const nextParagraphs = [...paragraphs];
-      nextParagraphs[paragraphIndex] = data.rewrittenParagraph;
+      nextParagraphs[paragraphIndex] = rewritten;
       setHumanizedText(nextParagraphs.join('\n\n'));
       setOutputMetricsOverride(undefined);
       setOutputFindingsOverride(undefined);
@@ -528,7 +1101,17 @@ export default function App() {
             ragContext={ragContext}
             onRerollParagraph={handleRerollParagraph}
             rerollingParagraphIndex={rerollingParagraphIndex}
-            onOpenSetup={() => setActiveSection('opensource')}
+            browserModels={browserModels}
+            hasWebGpu={hasWebGpu}
+            autoBrowserDetect={autoBrowserDetect}
+            onChangeAutoBrowserDetect={handleChangeAutoBrowserDetect}
+            onLoadBrowserModel={handleLoadBrowserModel}
+            onDeleteBrowserModel={handleDeleteBrowserModel}
+            onClearAllBrowserModels={handleClearAllBrowserModels}
+            isBrowserModelsOpen={isBrowserModelsOpen}
+            onToggleBrowserModelsOpen={() => setIsBrowserModelsOpen((prev) => !prev)}
+            onOpenBrowserModels={handleOpenBrowserModels}
+            humanizeStageNote={humanizeStageNote}
             t={t}
           />
         )}
@@ -559,6 +1142,7 @@ export default function App() {
             appLang={appLang}
             neuralCapabilities={neuralCapabilities}
             onRefreshCapabilities={() => refreshCapabilities(true)}
+            onOpenBrowserModels={handleOpenBrowserModels}
             t={t}
           />
         )}

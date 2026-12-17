@@ -26,7 +26,11 @@ export function getApiBaseUrl(): string {
   if (stored) return stored;
   const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
   if (envUrl) return envUrl.replace(/\/+$/, '');
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('.github.io') ||
+      window.location.hostname.endsWith('.hf.space'))
+  ) {
     return 'https://humanizerapp-i4hz.onrender.com';
   }
   return '';

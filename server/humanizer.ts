@@ -35,6 +35,7 @@ export interface HumanizeInput {
   engine?: HumanizeEngine;
   preserveCitations?: boolean;
   userVoiceSample?: string;
+  clientSourceNeuralAudit?: NeuralAuditSnapshot;
 }
 
 const REGISTER_GUIDE: Record<'tr' | 'en', Record<WritingRegister, string>> = {
@@ -446,13 +447,14 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
   const sourceTotalFindings = sourceAudit.findings.length;
 
   // Stage 1: Run Style-RAG retrieval and real pretrained neural detector ensemble in parallel
-  const [sourceRag, sourceNeural] = await Promise.all([
+  const hasServerOrClientNeural = isNeuralEngineConfigured() || Boolean(input.clientSourceNeuralAudit);
+  const [sourceRag, serverSourceNeural] = await Promise.all([
     queryStyleRag({
       text: trimmed,
       lang: targetLang,
       register,
       userVoiceSample,
-      includeEmbedding: requestedEngine === 'hybrid' && !isNeuralEngineConfigured(),
+      includeEmbedding: requestedEngine === 'hybrid' && !hasServerOrClientNeural,
       k: 15,
       numExamples: 3,
     }),
@@ -464,7 +466,14 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     }),
   ]);
 
-  const neuralActive = sourceNeural !== null;
+  const sourceNeural: NeuralAuditSnapshot | null = serverSourceNeural
+    ? { ...serverSourceNeural, runtime: 'server' }
+    : input.clientSourceNeuralAudit
+      ? { ...input.clientSourceNeuralAudit, runtime: 'browser' }
+      : null;
+  const serverNeuralActive = serverSourceNeural !== null;
+  const neuralActive = serverNeuralActive;
+  const sourceNeuralActive = sourceNeural !== null;
   const finalSourceMetrics = mergeMetricsWithAudits(
     sourceAudit.metrics,
     sourceAudit.findings,
@@ -596,8 +605,8 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     }
   }
 
-  // Only treat a low score as genuinely already-human when the REAL neural detector ran
-  const isAlreadyHumanLike = neuralActive && sourceAiPct <= 24 && sourceHighFindings === 0;
+  // Only treat a low score as genuinely already-human when a REAL neural detector (server or browser) confirmed it
+  const isAlreadyHumanLike = sourceNeuralActive && sourceAiPct <= 24 && sourceHighFindings === 0;
   const useGentleMode = depth === 'light' || (isAlreadyHumanLike && depth !== 'deep');
 
   // Path B: Hybrid Gemini + Style-RAG (+ real neural detector loop when connected)
@@ -607,7 +616,7 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     semanticDeAnchored =
       depth !== 'light' &&
       sourceWordCount >= 28 &&
-      (neuralActive
+      (sourceNeuralActive
         ? sourceAiPct >= 40 || depth === 'deep'
         : depth === 'deep' || sourceAiPct >= 52 || sourceHighFindings >= 2);
 
@@ -891,13 +900,13 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
       targetLang === 'tr'
         ? `Nöral dedektör özgün metninizi zaten düşük YZ riskinde (%${sourceAiPct}) ölçtü; yeniden yazım skoru yükselttiği için metniniz korundu. Yine de farklı bir taslak isterseniz "RAG Derin" veya "Açık Model" seçeneğini kullanabilirsiniz.`
         : `The neural detector already scored your original text low (${sourceAiPct}% AI), and rewriting increased the score, so your original text was kept. Choose "RAG Deep" or "Open Model" if you still want a full rewrite.`;
-  } else if (!neuralActive) {
+  } else if (!sourceNeuralActive) {
     const fallbackHint =
       targetLang === 'tr'
-        ? 'Nöral dedektör (Hugging Face Space) henüz bağlı olmadığı için bu skor yalnızca yüzeysel üslup/RAG tahminidir; klişesiz yapay zekâ metinlerini düşük gösterebilir. Gerçek SlopTotal + Desklib / ConvBERTurk skoru için Açık Kaynak sekmesindeki ücretsiz 3 adımlı kurulumu tamamlayın.'
-        : 'The neural detector (Hugging Face Space) is not connected yet, so this score is only a surface stylometric/RAG estimate and can under-score plain AI prose. Complete the free 3-step setup in the Open Source tab for real SlopTotal + Desklib / ConvBERTurk scoring.';
+        ? 'Nöral dedektör henüz etkin olmadığı için bu skor yalnızca yüzeysel üslup/RAG tahminidir; klişesiz yapay zekâ metinlerini düşük gösterebilir. Gerçek SlopTotal / TMR skoru için yukarıdaki "Tarayıcı Nöral Modelleri" panelinden ücretsiz modeli bir kez indirebilirsiniz.'
+        : 'No neural detector is active yet, so this score is only a surface stylometric/RAG estimate and can under-score plain AI prose. Download the free SlopTotal / TMR detector once from the "In-Browser Neural Models" panel above for real neural scoring.';
     extraNote = extraNote ? `${extraNote} ${fallbackHint}` : fallbackHint;
-  } else if (best.metrics.estimatedAiSignalPct > sourceAiPct + 6 && !extraNote) {
+  } else if (neuralActive && best.metrics.estimatedAiSignalPct > sourceAiPct + 6 && !extraNote) {
     extraNote =
       targetLang === 'tr'
         ? `Not: Bu yeniden yazım nöral dedektör skorunu %${sourceAiPct}'ten %${best.metrics.estimatedAiSignalPct}'e yükseltti. "Açık Model" seçeneğini, "RAG Derin" modunu veya kısa elle düzenlemeyi deneyebilirsiniz.`
@@ -949,12 +958,123 @@ export async function humanizeDocument(input: HumanizeInput): Promise<HumanizeRe
     outputFindings: best.audit.findings,
     changeNotes,
     ragContext,
-    detectorMode: neuralActive ? 'neural' : 'heuristic',
+    detectorMode: sourceNeuralActive ? 'neural' : 'heuristic',
     engineUsed,
     generatorModel,
     sourceNeuralAudit: sourceNeural ?? undefined,
     outputNeuralAudit: best.neural ?? undefined,
   };
+}
+
+export async function repairDraftWithNeuralAudit(input: {
+  sourceText: string;
+  draftText: string;
+  language?: 'tr' | 'en';
+  register?: WritingRegister;
+  depth?: RewriteDepth;
+  preserveCitations?: boolean;
+  userVoiceSample?: string;
+  outputNeuralAudit: NeuralAuditSnapshot;
+}): Promise<{ repairedText: string; fidelityOk: boolean }> {
+  const source = input.sourceText.trim();
+  const draft = input.draftText.trim();
+  if (!source || !draft) {
+    return { repairedText: draft || source, fidelityOk: true };
+  }
+  const targetLang = input.language ?? detectTextLanguage(source);
+  const register = input.register ?? 'academic';
+  const depth = input.depth ?? 'balanced';
+  const preserveCitations = input.preserveCitations ?? true;
+
+  const sourceAudit = analyzeStylometry(source, targetLang);
+  const draftAudit = analyzeStylometry(draft, targetLang, source);
+  const rag = await queryStyleRag({
+    text: source,
+    lang: targetLang,
+    register,
+    userVoiceSample: input.userVoiceSample?.trim() || undefined,
+    includeEmbedding: false,
+    k: 12,
+    numExamples: 3,
+  });
+
+  const systemInstruction = buildSynthesisSystemInstruction({
+    lang: targetLang,
+    register,
+    depth,
+    preserveCitations,
+    rag,
+    paragraphCount: splitParagraphs(source).length,
+    sourceWordCount: sourceAudit.metrics.wordCount,
+    sourceSentenceCount: sourceAudit.metrics.sentenceCount,
+    sourceLongWordPct: sourceAudit.metrics.longWordPct,
+    sourceFindingCount: sourceAudit.findings.length,
+  });
+
+  const breakdown = input.outputNeuralAudit.engines
+    .map((e) => `${e.label}: ${e.aiPct}%`)
+    .join(', ');
+  const flaggedHint = formatFlaggedParagraphsHint(input.outputNeuralAudit, targetLang);
+  const checklist: string[] = [
+    targetLang === 'tr'
+      ? `Nöral dedektör bu taslağı hâlâ %${input.outputNeuralAudit.aiPct} YZ olarak ölçtü (${breakdown || 'SlopTotal'}). Tahmin edilebilir kelime dizilimlerini kır, cümle açılışlarını ve yan tümce sırasını değiştir, daha yalın ve doğal ifadeler kullan; tüm olgu, sayı, alıntı ve atıfları aynen koru.`
+      : `The neural detector still scores this draft ${input.outputNeuralAudit.aiPct}% AI (${breakdown || 'SlopTotal'}). Break predictable phrasing, vary clause order and sentence openings, and use plainer, less symmetrical wording while keeping every fact, number, quote, and citation intact.`,
+  ];
+  if (flaggedHint) checklist.push(flaggedHint);
+
+  const remFlags = draftAudit.findings
+    .filter((f) => f.severity === 'high' || f.severity === 'medium')
+    .slice(0, 8)
+    .map((f) => `"${f.phrase}"`);
+  if (remFlags.length > 0) {
+    checklist.push(
+      targetLang === 'tr'
+        ? `Şu kalan ifadeleri tamamen değiştir: ${remFlags.join(', ')}`
+        : `Replace these remaining flagged expressions: ${remFlags.join(', ')}`
+    );
+  }
+  if (draftAudit.metrics.longWordPct >= sourceAudit.metrics.longWordPct + 4) {
+    checklist.push(
+      targetLang === 'tr'
+        ? `Uzun sözcük oranını düşür (%${draftAudit.metrics.longWordPct} → ~%${sourceAudit.metrics.longWordPct}).`
+        : `Lower long-word share (${draftAudit.metrics.longWordPct}% → ~${sourceAudit.metrics.longWordPct}%).`
+    );
+  }
+
+  const prompt =
+    targetLang === 'tr'
+      ? [
+          'Aşağıdaki taslağı nöral dedektör bulgularına göre tek seferde iyileştir. Özetleme yapma ve yalnızca düz metin çıktısını ver.',
+          '',
+          'DÜZELTİLECEK NOKTALAR:',
+          ...checklist.map((c, i) => `${i + 1}. ${c}`),
+          '',
+          `TASLAK:\n${draft}`,
+        ].join('\n')
+      : [
+          'Revise the draft below in one pass to address these exact neural detector findings. Do not summarize; return ONLY the finished plain prose.',
+          '',
+          'ISSUES TO FIX:',
+          ...checklist.map((c, i) => `${i + 1}. ${c}`),
+          '',
+          `DRAFT:\n${draft}`,
+        ].join('\n');
+
+  const res = await createInteractionWithFallback({
+    input: prompt,
+    system_instruction: systemInstruction,
+    thinking_level: depth === 'deep' ? 'medium' : 'low',
+    seed: randomSeed(),
+  });
+  const repairedText = cleanGeneratedProse(res.output_text, draft);
+  const fidelity = checkFidelityAndLeaks(
+    source,
+    repairedText,
+    [...(rag?.humanExemplars || []), ...(rag?.aiAntiPatterns || [])],
+    preserveCitations,
+    sourceAudit.findings.length
+  );
+  return { repairedText, fidelityOk: fidelity.ok };
 }
 
 export async function humanizeParagraph(input: {

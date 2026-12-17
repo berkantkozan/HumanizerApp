@@ -5,7 +5,13 @@ import path from 'path';
 import multer from 'multer';
 import JSZip from 'jszip';
 import { analyzeStylometry } from './src/shared/stylometry.ts';
-import { humanizeDocument, humanizeParagraph, mergeMetricsWithAudits } from './server/humanizer.ts';
+import type { NeuralAuditSnapshot } from './src/shared/types.ts';
+import {
+  humanizeDocument,
+  humanizeParagraph,
+  mergeMetricsWithAudits,
+  repairDraftWithNeuralAudit,
+} from './server/humanizer.ts';
 import { generateDocxBuffer, generatePdfBuffer, parseUploadedDocument } from './server/documents.ts';
 import { detectWithNeuralEngine, getNeuralEngineStatus, isNeuralEngineConfigured } from './server/neuralClient.ts';
 import { getRagIndexStats, queryStyleRag, searchRagCorpus } from './server/ragEngine.ts';
@@ -17,6 +23,45 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },
 });
+
+function sanitizeNeuralAudit(raw: unknown): NeuralAuditSnapshot | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const aiPctRaw = Number(obj.aiPct);
+  if (!Number.isFinite(aiPctRaw)) return undefined;
+  const aiPct = Math.max(0, Math.min(100, Math.round(aiPctRaw)));
+  const verdict: 'clean' | 'mixed' | 'ai' =
+    aiPct < 30 ? 'clean' : aiPct < 55 ? 'mixed' : 'ai';
+  const rawEngines = Array.isArray(obj.engines) ? obj.engines.slice(0, 6) : [];
+  const engines = rawEngines
+    .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+    .map((e) => ({
+      id: String(e.id ?? '').replace(/[^\w./-]/g, '').slice(0, 80),
+      label: String(e.label ?? 'Detector').replace(/[^a-zA-Z0-9 ._-]/g, '').slice(0, 40) || 'Detector',
+      aiPct: Math.max(0, Math.min(100, Math.round(Number(e.aiPct) || 0))),
+      weight: Math.max(0, Math.min(1, Number(e.weight) || 0)),
+      latencyMs: Math.max(0, Math.min(600000, Number(e.latencyMs) || 0)),
+    }));
+  const rawParas = Array.isArray(obj.paragraphs) ? obj.paragraphs.slice(0, 20) : [];
+  const paragraphs = rawParas
+    .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+    .map((p) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(p.aiPct) || 0)));
+      return {
+        index: Math.max(0, Math.min(50, Math.floor(Number(p.index) || 0))),
+        aiPct: pct,
+        verdict: (pct < 30 ? 'clean' : pct < 55 ? 'mixed' : 'ai') as 'clean' | 'mixed' | 'ai',
+      };
+    });
+  return {
+    aiPct,
+    verdict,
+    engines,
+    paragraphs: paragraphs.length > 0 ? paragraphs : undefined,
+    totalLatencyMs: Math.max(0, Math.min(600000, Number(obj.totalLatencyMs) || 0)),
+    runtime: 'browser',
+  };
+}
 
 function extractApiErrorMessage(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : 'Unexpected server error';
@@ -178,7 +223,16 @@ async function startServer() {
 
   app.post('/api/humanize', async (req, res) => {
     try {
-      const { text, language, register, depth, engine, preserveCitations, userVoiceSample } = req.body;
+      const {
+        text,
+        language,
+        register,
+        depth,
+        engine,
+        preserveCitations,
+        userVoiceSample,
+        clientSourceNeuralAudit,
+      } = req.body;
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Please provide text to humanize.' });
         return;
@@ -190,6 +244,7 @@ async function startServer() {
       const safeVoiceSample =
         typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
       const safeEngine = engine === 'open' ? 'open' : 'hybrid';
+      const safeClientAudit = sanitizeNeuralAudit(clientSourceNeuralAudit);
 
       const result = await humanizeDocument({
         text,
@@ -199,10 +254,61 @@ async function startServer() {
         engine: safeEngine,
         preserveCitations,
         userVoiceSample: safeVoiceSample,
+        clientSourceNeuralAudit: safeClientAudit,
       });
       res.json(result);
     } catch (err) {
       console.error('Humanize error:', err);
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/humanize/repair', async (req, res) => {
+    try {
+      const {
+        sourceText,
+        draftText,
+        language,
+        register,
+        depth,
+        preserveCitations,
+        userVoiceSample,
+        outputNeuralAudit,
+      } = req.body;
+      if (
+        typeof sourceText !== 'string' ||
+        typeof draftText !== 'string' ||
+        !sourceText.trim() ||
+        !draftText.trim()
+      ) {
+        res.status(400).json({ error: 'sourceText and draftText are required.' });
+        return;
+      }
+      if (sourceText.length > 45000 || draftText.length > 45000) {
+        res.status(400).json({ error: 'Text exceeds 45,000 character limit.' });
+        return;
+      }
+      const safeAudit = sanitizeNeuralAudit(outputNeuralAudit);
+      if (!safeAudit) {
+        res.status(400).json({ error: 'Valid outputNeuralAudit is required.' });
+        return;
+      }
+      const safeVoiceSample =
+        typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
+      const result = await repairDraftWithNeuralAudit({
+        sourceText,
+        draftText,
+        language: language === 'tr' || language === 'en' ? language : undefined,
+        register,
+        depth,
+        preserveCitations,
+        userVoiceSample: safeVoiceSample,
+        outputNeuralAudit: safeAudit,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('Repair error:', err);
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }

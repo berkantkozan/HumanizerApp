@@ -1,6 +1,7 @@
 import { Check, Code2, Cpu, Database, Download, Globe, Layers, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiUrl, getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
+import { BROWSER_MODEL_SPECS } from '../lib/browserNeuralConfig';
 import type { Translations } from '../lib/i18n';
 import { CORPUS_META, CORPUS_SOURCES, EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
 import type { AppLanguage, NeuralEngineCapabilities } from '../shared/types';
@@ -9,6 +10,7 @@ interface OpenSourceViewProps {
   appLang: AppLanguage;
   neuralCapabilities?: NeuralEngineCapabilities | null;
   onRefreshCapabilities?: () => Promise<void>;
+  onOpenBrowserModels?: () => void;
   t: Translations;
 }
 
@@ -52,6 +54,7 @@ export function OpenSourceView({
   appLang,
   neuralCapabilities,
   onRefreshCapabilities,
+  onOpenBrowserModels,
   t,
 }: OpenSourceViewProps) {
   const [backendUrl, setBackendUrl] = useState<string>(() => getStoredApiBaseUrl());
@@ -378,19 +381,16 @@ export function OpenSourceView({
         </div>
       </section>
 
-      {/* Free Hugging Face Spaces Neural Model Service Setup */}
-      <section
-        id="hf-space-setup"
-        className="mt-10 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]"
-      >
+      {/* Free In-Browser ONNX Neural Models (Default — Zero Server) */}
+      <section className="mt-10 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4E4DF] p-6 dark:border-[#27272A]">
           <div className="max-w-2xl">
-            <div className="flex items-center gap-2 text-[#1D4ED8] dark:text-[#3B82F6]">
+            <div className="flex items-center gap-2 text-[#15803D] dark:text-[#4ADE80]">
               <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="text-xs font-semibold">
                 {appLang === 'tr'
-                  ? 'Hugging Face Spaces · CPU Basic (16 GB RAM · Ücretsiz)'
-                  : 'Hugging Face Spaces · CPU Basic (16 GB RAM · Free)'}
+                  ? 'Tarayıcı İçi ONNX · WebGPU / WASM (Bugün Ücretsiz, Sunucu Gerekmez)'
+                  : 'In-Browser ONNX · WebGPU / WASM (Free Today, No Server Needed)'}
               </span>
             </div>
             <h2 className="mt-2 font-display text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
@@ -400,18 +400,113 @@ export function OpenSourceView({
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
               {appLang === 'tr'
-                ? 'Render ücretsiz planı 512 MB RAM ile sınırlı olduğu için hazır büyük modeller ayrı, tamamen ücretsiz (kredi kartısız) bir Hugging Face Docker Space üzerinde çalışır. Kalem Studio backend’i bu servise bağlandığında gerçek EN/TR nöral dedektörler ve "Açık Model" yeniden yazım modu otomatik etkinleşir.'
-                : 'Because Render Free is limited to 512 MB RAM, the pretrained models run inside a separate, completely free (no credit card) 16 GB Hugging Face Docker Space. Once linked, real EN/TR neural detection and the Open Model rewrite mode activate automatically.'}
+                ? 'Hugging Face artık ücretsiz cpu-basic Docker Space’ler için PRO abonelik, ücretsiz ZeroGPU içinse en az 30 günlük hesap istiyor. Bu nedenle Kalem Studio aşağıdaki 4 açık kaynaklı ONNX modelini doğrudan tarayıcınızda çalıştırır — GitHub Pages ve Hugging Face Static Space üzerinde tamamen ücretsiz, kotasız ve beklemeden.'
+                : 'Hugging Face now requires a PRO subscription for cpu-basic Docker Spaces and a 30+ day account for free ZeroGPU. Kalem Studio therefore runs the 4 open-source ONNX models below directly inside your browser—100% free with no quota on both GitHub Pages and Hugging Face Static Spaces.'}
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'İsteğe bağlı indirme: Her ziyaretçi yalnızca istediği modeli tıkladığında kendi tarayıcı önbelleğine bir kez indirir; sayfa açılışında otomatik indirme yapılmaz. İndirmek istemeyenler Hibrit (Gemini) moduyla sıfır indirmeyle devam edebilir.'
+                : 'Opt-in caching: each visitor downloads a model once into their own browser cache only when they click to use it—never on page load. Anyone can skip downloading and keep using Hybrid (Gemini) mode.'}
+            </p>
+          </div>
+
+          {onOpenBrowserModels && (
+            <button
+              type="button"
+              onClick={onOpenBrowserModels}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E40AF] whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
+            >
+              <span>
+                {appLang === 'tr' ? 'Stüdyoda Modelleri Aç →' : 'Open Models in Studio →'}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#E4E4DF] bg-[#F8F8F6] text-[#6B6B68] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#A1A1AA]">
+              <tr>
+                <th className="px-6 py-2.5 font-medium">{appLang === 'tr' ? 'Görev' : 'Role'}</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Dil' : 'Lang'}</th>
+                <th className="px-4 py-2.5 font-medium">Model</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Boyut' : 'Size'}</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Lisans' : 'License'}</th>
+                <th className="px-6 py-2.5 font-medium">{appLang === 'tr' ? 'Çalışma Şekli' : 'Runtime'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E4E4DF] dark:divide-[#27272A]">
+              {BROWSER_MODEL_SPECS.map((spec) => (
+                <tr key={spec.id}>
+                  <td className="px-6 py-2.5 text-[#18181B] dark:text-[#F4F4F0]">
+                    {spec.role === 'detector'
+                      ? appLang === 'tr'
+                        ? 'YZ Dedektörü'
+                        : 'AI Detector'
+                      : appLang === 'tr'
+                        ? 'Açık İnsansılaştırıcı'
+                        : 'Open Humanizer'}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">
+                    {spec.langLabel}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                    <a
+                      href={`https://huggingface.co/${spec.repoId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:text-[#1D4ED8] hover:underline dark:hover:text-[#93C5FD]"
+                    >
+                      {spec.repoId}
+                    </a>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">
+                    {spec.sizeMb >= 1000 ? `${(spec.sizeMb / 1000).toFixed(2)} GB` : `${spec.sizeMb} MB`}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                    {spec.license}
+                  </td>
+                  <td className="px-6 py-2.5 text-[#52525B] dark:text-[#D4D4D8]">
+                    {appLang === 'tr' ? spec.runtimeLabelTr : spec.runtimeLabelEn}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Optional Server-Side Docker Neural Model Service */}
+      <section
+        id="hf-space-setup"
+        className="mt-6 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4E4DF] p-6 dark:border-[#27272A]">
+          <div className="max-w-2xl">
+            <span className="text-xs font-semibold text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'İsteğe Bağlı Sunucu Servisi · Docker (/hf-space)'
+                : 'Optional Server-Side Service · Docker (/hf-space)'}
+            </span>
+            <h3 className="mt-1 font-display text-lg font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {appLang === 'tr'
+                ? 'Kendi Sunucunuzda veya HF PRO Üzerinde Çalıştırın'
+                : 'Self-Host via Docker, Local Python, or HF PRO'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'Ziyaretçilerin tarayıcıya model indirmesini istemiyorsanız ve 16 GB+ RAM’li kendi Docker sunucunuz, yerel bilgisayarınız veya Hugging Face PRO aboneliğiniz varsa /hf-space FastAPI servisini dağıtıp Render’da HF_SPACE_URL ile bağlayabilirsiniz. (Not: HF Docker cpu-basic artık PRO gerektirir; ücretsiz ZeroGPU için hesabın en az 30 günlük olması gerekir.)'
+                : 'If you prefer keeping model weights off visitor browsers and have a 16 GB+ RAM Docker host, local machine, or Hugging Face PRO subscription, deploy the /hf-space FastAPI service and point HF_SPACE_URL on Render to it. (Note: HF Docker cpu-basic now requires PRO; free ZeroGPU requires an account at least 30 days old.)'}
             </p>
             {neuralCapabilities?.configured && (
               <p className="mt-2 text-xs font-medium text-[#15803D] dark:text-[#4ADE80]">
                 {neuralCapabilities.available
                   ? appLang === 'tr'
-                    ? `Bağlı Space etkin — yüklü dedektörler: ${neuralCapabilities.detectorsLoaded.join(', ') || 'hazırlanıyor'}.`
-                    : `Connected Space active — loaded detectors: ${neuralCapabilities.detectorsLoaded.join(', ') || 'warming up'}.`
+                    ? `Bağlı sunucu etkin — yüklü dedektörler: ${neuralCapabilities.detectorsLoaded.join(', ') || 'hazırlanıyor'}.`
+                    : `Connected server active — loaded detectors: ${neuralCapabilities.detectorsLoaded.join(', ') || 'warming up'}.`
                   : appLang === 'tr'
-                    ? 'HF_SPACE_URL tanımlı; Space uykudan uyanıyor veya ilk kez model indiriyor olabilir.'
-                    : 'HF_SPACE_URL is configured; the Space may be waking from sleep or downloading weights.'}
+                    ? 'HF_SPACE_URL tanımlı; servis uykudan uyanıyor veya ilk kez model indiriyor olabilir.'
+                    : 'HF_SPACE_URL is configured; the service may be waking from sleep or downloading weights.'}
               </p>
             )}
           </div>
@@ -420,15 +515,15 @@ export function OpenSourceView({
             type="button"
             onClick={handleDownloadHfBundle}
             disabled={isDownloadingBundle}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
+            className="inline-flex items-center gap-2 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-4 py-2 text-xs font-medium text-[#18181B] transition-colors hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:hover:border-[#3B82F6] dark:hover:text-[#93C5FD]"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
               {isDownloadingBundle
                 ? '...'
                 : appLang === 'tr'
-                  ? 'HF Space Paketini İndir (.zip)'
-                  : 'Download HF Space Bundle (.zip)'}
+                  ? 'Docker Paketini İndir (.zip)'
+                  : 'Download Docker Bundle (.zip)'}
             </span>
           </button>
         </div>
@@ -519,55 +614,32 @@ export function OpenSourceView({
         <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-3 text-xs leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
           <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
             <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-              01 · {appLang === 'tr' ? 'Space Oluştur' : 'Create a Space'}
+              01 · {appLang === 'tr' ? 'Ortam Seç' : 'Pick a Host'}
             </p>
             <p className="mt-1.5">
-              {appLang === 'tr' ? (
-                <>
-                  <a
-                    href="https://huggingface.co/new-space"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[#1D4ED8] underline dark:text-[#93C5FD]"
-                  >
-                    huggingface.co/new-space
-                  </a>{' '}
-                  adresinde <strong>Docker → Blank</strong> ve <strong>CPU basic (16 GB, FREE)</strong> seçerek ücretsiz bir Space açın (Public önerilir).
-                </>
-              ) : (
-                <>
-                  Open{' '}
-                  <a
-                    href="https://huggingface.co/new-space"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[#1D4ED8] underline dark:text-[#93C5FD]"
-                  >
-                    huggingface.co/new-space
-                  </a>
-                  , pick <strong>Docker → Blank</strong> and <strong>CPU basic (16 GB, FREE)</strong> (Public recommended).
-                </>
-              )}
+              {appLang === 'tr'
+                ? '16 GB+ RAM’li herhangi bir VPS/Docker sunucusu, yerel bilgisayar (Python 3.11) veya Hugging Face PRO (Docker → CPU basic) üzerinde çalıştırabilirsiniz.'
+                : 'Run on any 16 GB+ RAM Docker host/VPS, your local machine (Python 3.11), or a Hugging Face PRO Space (Docker → CPU basic).'}
             </p>
           </div>
           <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
             <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-              02 · {appLang === 'tr' ? '4 Dosyayı Yükle' : 'Upload 4 Files'}
+              02 · {appLang === 'tr' ? 'Derle ve Başlat' : 'Build & Start'}
             </p>
             <p className="mt-1.5">
               {appLang === 'tr'
-                ? 'Yukarıdan indirdiğiniz .zip içindeki (veya depodaki /hf-space klasöründeki) Dockerfile, requirements.txt, app.py ve README.md dosyalarını Space’in Files → Upload files bölümüne atın. İsteğe bağlı olarak Space Settings → Secrets içine SPACE_API_KEY ekleyin.'
-                : 'Upload Dockerfile, requirements.txt, app.py, and README.md from the downloaded zip (or /hf-space in your repo) under Files → Upload files. Optionally add a SPACE_API_KEY secret in Space Settings.'}
+                ? 'Depodaki /hf-space (veya .zip) içindeki 4 dosyayı kullanın: docker build -t kalem-models . ve docker run -p 7860:7860 -e SPACE_API_KEY=... kalem-models.'
+                : 'Use the 4 files from /hf-space (or the zip): docker build -t kalem-models . and docker run -p 7860:7860 -e SPACE_API_KEY=... kalem-models.'}
             </p>
           </div>
           <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
             <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-              03 · {appLang === 'tr' ? 'Render’a Bağla' : 'Link on Render'}
+              03 · {appLang === 'tr' ? 'Backend’e Bağla' : 'Link to Backend'}
             </p>
             <p className="mt-1.5">
               {appLang === 'tr'
-                ? 'Render backend servisinizin Environment sekmesine HF_SPACE_URL=https://<kullanici>-<space>.hf.space (ve kullandıysanız HF_SPACE_TOKEN) ekleyip kaydedin. Tüm modeller otomatik devreye girer.'
-                : 'In your Render backend Environment tab, add HF_SPACE_URL=https://<user>-<space>.hf.space (plus HF_SPACE_TOKEN if you set SPACE_API_KEY) and save. All models activate automatically.'}
+                ? 'Render backend servisinizin Environment sekmesine HF_SPACE_URL (ve kullandıysanız HF_SPACE_TOKEN) ekleyip kaydedin. Sunucu dedektörleri otomatik devreye girer.'
+                : 'In your Render backend Environment tab, add HF_SPACE_URL (plus HF_SPACE_TOKEN if you set SPACE_API_KEY) and save. Server-side detectors activate automatically.'}
             </p>
           </div>
         </div>
