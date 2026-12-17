@@ -1,4 +1,33 @@
-import type { PatternFinding, StylometricMetrics } from './types.ts';
+import { EMPIRICAL_PROFILES, scoreLogisticProbability } from './corpusProfiles.ts';
+import {
+  EN_AI_CONNECTORS,
+  EN_AI_LEXICON,
+  RE_EN_FALSE_RANGE,
+  RE_EN_NEGPAR,
+  RE_EN_TRAILING_ING,
+  RE_EN_TRIAD,
+  RE_TR_CALQUE,
+  RE_TR_FALSE_RANGE,
+  RE_TR_HEM_DE,
+  RE_TR_NEGPAR,
+  RE_TR_TRIAD,
+  TR_AI_CONNECTORS,
+  TR_AI_LEXICON,
+  buildUnicodePhraseRegex,
+  detectLanguageFast,
+  extractStylometricFeatures,
+  splitParagraphsFast,
+  splitSentencesFast,
+  tokenizeWords,
+} from './stylometryFeatures.ts';
+import type {
+  CorpusDimensionDelta,
+  PatternFinding,
+  RagAuditSnapshot,
+  RewriteChangeNote,
+  StylometricMetrics,
+  VoiceFingerprint,
+} from './types.ts';
 
 interface PatternRule {
   regex: RegExp;
@@ -10,159 +39,449 @@ interface PatternRule {
   replacementHintEn: string;
 }
 
+const RE_TR_CONN_RULE = buildUnicodePhraseRegex(TR_AI_CONNECTORS);
+const RE_TR_LEX_HIGH = buildUnicodePhraseRegex([
+  'günümüz dünyasında',
+  'hızla gelişen',
+  'dijital çağda',
+  'modern dünyada',
+  'küreselleşen dünyada',
+  'önemli bir rol',
+  'büyük önem',
+  'hayati bir öneme',
+  'hayati öneme',
+  'kritik bir öneme',
+  'kritik öneme',
+  'kilit bir rol',
+  'derinlemesine',
+  'kapsamlı bir şekilde',
+  'etkili bir şekilde',
+  'verimli bir şekilde',
+  'sürdürülebilir bir şekilde',
+  'başarılı bir şekilde',
+  'gözler önüne serer',
+  'ışık tutar',
+  'yol haritası',
+  'dönüm noktası',
+  'çığır açıcı',
+  'çok boyutlu',
+  'bütüncül',
+  'dönüştürücü',
+  'vazgeçilmez',
+  'göz önünde bulundurulduğunda',
+  'açısından bakıldığında',
+  'olarak değerlendirilebilir',
+  'sağlam bir',
+  'derin etkiler',
+  'önemli fırsatlar',
+  'çeşitli zorluklar',
+  'çeşitli riskler',
+  'uyumlu hâle',
+  'uyumlu hale',
+]);
+const RE_TR_LEX_MED = buildUnicodePhraseRegex(
+  TR_AI_LEXICON.filter(
+    (t) =>
+      ![
+        'önemli bir',
+        'büyük bir',
+        'ayrıca',
+        'oldukça',
+        'genellikle',
+        'günümüz dünyasında',
+        'hızla gelişen',
+        'dijital çağda',
+        'modern dünyada',
+        'küreselleşen dünyada',
+        'önemli bir rol',
+        'büyük önem',
+        'hayati bir öneme',
+        'hayati öneme',
+        'kritik bir öneme',
+        'kritik öneme',
+        'kilit bir rol',
+        'derinlemesine',
+        'kapsamlı bir şekilde',
+        'etkili bir şekilde',
+        'verimli bir şekilde',
+        'sürdürülebilir bir şekilde',
+        'başarılı bir şekilde',
+        'gözler önüne serer',
+        'ışık tutar',
+        'yol haritası',
+        'dönüm noktası',
+        'çığır açıcı',
+        'çok boyutlu',
+        'bütüncül',
+        'dönüştürücü',
+        'vazgeçilmez',
+        'göz önünde bulundurulduğunda',
+        'açısından bakıldığında',
+        'olarak değerlendirilebilir',
+        'sağlam bir',
+        'derin etkiler',
+        'önemli fırsatlar',
+        'çeşitli zorluklar',
+        'çeşitli riskler',
+        'uyumlu hâle',
+        'uyumlu hale',
+      ].includes(t)
+  )
+);
+
+const RE_EN_CONN_RULE = buildUnicodePhraseRegex(EN_AI_CONNECTORS);
+const RE_EN_LEX_RULE = buildUnicodePhraseRegex(EN_AI_LEXICON);
+
 const TURKISH_AI_RULES: PatternRule[] = [
   {
-    regex: /\b(Sonuç olarak|Özetlemek gerekirse|Özetle ifade etmek gerekirse|Sonuç itibarıyla)\b/gi,
+    regex: RE_TR_CONN_RULE,
     category: 'cliche_connector',
     severity: 'high',
-    explanationTr: 'Yapay zekâ modellerinin kapanış paragraflarında mekanik biçimde tekrarladığı basmakalıp sonuç bağlacı.',
-    explanationEn: 'Formulaic conclusion connector overused by LLMs at the start of closing paragraphs.',
-    replacementHintTr: 'Doğrudan bulguyu ifade eden tümce kurun veya "Tüm bu veriler ışığında", "Gelinen noktada" gibi doğal akademik geçişler kullanın.',
-    replacementHintEn: 'Lead directly with the synthesis or use organic academic transitions.',
+    explanationTr: 'GPT-4/4o Türkçe korpusunda insan yazarlara kıyasla aşırı sık kullanılan geçiş bağlacı.',
+    explanationEn: 'Formulaic Turkish discourse connector strongly over-represented in GPT-4/4o output.',
+    replacementHintTr: 'Önceki kavrama doğrudan gönderme yapın ("söz konusu yaklaşım", "buna karşın", "oysa") veya bağlacı kaldırın.',
+    replacementHintEn: 'Link directly to the preceding noun phrase or remove the mechanical connector.',
   },
   {
-    regex: /\b(Bununla birlikte|Öte yandan|Ek olarak|Dahası|Ayrıca belirtilmelidir ki|Önemle belirtmek gerekir ki)\b/gi,
-    category: 'cliche_connector',
+    regex: RE_TR_LEX_HIGH,
+    category: 'inflated_filler',
     severity: 'high',
-    explanationTr: 'Paragraf başlarında yapay denge kurmak için sıkça üretilen kalıp geçiş ifadesi.',
-    explanationEn: 'Overused synthetic discourse marker inserted at paragraph or sentence boundaries.',
-    replacementHintTr: '"Ne var ki", "Kaldı ki", "Nitekim", "Buna karşın" gibi bağlama duyarlı Türkçe bağlaçlarla değiştirin.',
-    replacementHintEn: 'Replace with context-specific Turkish academic connectors like "Ne var ki" or "Nitekim".',
+    explanationTr: 'İngilizce LLM kalıplarından Türkçeye aktarılan yüksek tespit olasılıklı klişe/dolgu ifade.',
+    explanationEn: 'High-signal Turkish LLM cliché or English-calqued filler phrase.',
+    replacementHintTr: 'Somut eylem fiili veya ölçülebilir ilişki kurun.',
+    replacementHintEn: 'State the specific mechanism or outcome using plain Turkish verbs.',
   },
   {
-    regex: /\b(Bu bağlamda|Bu doğrultuda|Bu çerçevede|Bu noktada)\b/gi,
-    category: 'cliche_connector',
+    regex: RE_TR_LEX_MED,
+    category: 'excess_vocab',
     severity: 'medium',
-    explanationTr: 'Arka arkaya kullanıldığında metni mekanikleştiren yapay referans bağlacı.',
-    explanationEn: 'Repetitive referential frame marker common in Turkish LLM output.',
-    replacementHintTr: 'Önceki kavrama doğrudan gönderme yapın ("Söz konusu yaklaşım", "Anılan süreç").',
-    replacementHintEn: 'Refer directly to the preceding noun phrase instead of a generic frame.',
+    explanationTr: 'Ampirik log-odds analizinde yapay zekâ Türkçe metinlerinde istatistiksel olarak öne çıkan ifade.',
+    explanationEn: 'Empirically over-indexed phrasing in Turkish AI text from corpus log-odds analysis.',
+    replacementHintTr: 'Tekrarı azaltıp doğrudan alana özgü yalın ifadeler kullanın.',
+    replacementHintEn: 'Replace with direct, domain-specific phrasing.',
   },
   {
-    regex: /\b(Günümüz dünyasında|Hızla gelişen|Dijital çağda|Modern dünyada|Küreselleşen dünyada)\b/gi,
-    category: 'inflated_filler',
-    severity: 'high',
-    explanationTr: 'Akademik derinlikten uzak, yapay zekâ giriş paragraflarının tipik klişe açılışı.',
-    explanationEn: 'Generic AI opening cliché lacking academic specificity.',
-    replacementHintTr: 'Doğrudan araştırma sorusuna, tarihsel bağlama veya somut olguya odaklanın.',
-    replacementHintEn: 'Open directly with the research question or concrete empirical context.',
-  },
-  {
-    regex: /\b(önemli bir rol oynamaktadır|büyük önem taşımaktadır|hayati bir öneme sahiptir|kritik bir öneme sahiptir|kilit bir rol üstlenmektedir)\b/gi,
-    category: 'inflated_filler',
-    severity: 'high',
-    explanationTr: 'İngilizce "plays a crucial role / is of vital importance" kalıbının birebir çevirisi.',
-    explanationEn: 'Direct calque of English AI clichés ("plays a crucial role", "is of vital importance").',
-    replacementHintTr: 'Etkiyi somut fiillerle anlatın ("belirleyici olur", "doğrudan etkiler", "temel dayanağını oluşturur").',
-    replacementHintEn: 'State the specific mechanism or impact using concrete Turkish verbs.',
-  },
-  {
-    regex: /\b(derinlemesine incelemek|kapsamlı bir şekilde|etkili bir şekilde|verimli bir şekilde|sürdürülebilir bir şekilde|başarılı bir şekilde)\b/gi,
-    category: 'inflated_filler',
-    severity: 'medium',
-    explanationTr: 'İngilizce "-ly" zarflarının mekanik "-bir şekilde" çevirisi.',
-    explanationEn: 'Calqued adverbial filler ("-bir şekilde") mimicking English "-ly" modifiers.',
-    replacementHintTr: 'Tek sözcüklü Türkçe belirteçler veya doğrudan fiil kullanın ("ayrıntısıyla", "etkin biçimde", "kalıcı olarak").',
-    replacementHintEn: 'Use concise Turkish adverbs or stronger verbs.',
-  },
-  {
-    regex: /\b(göz önünde bulundurulduğunda|ele alındığında|açısından bakıldığında|tarafından gerçekleştirilmektedir|tarafından yürütülmektedir)\b/gi,
+    regex: RE_TR_CALQUE,
     category: 'calqued_passive',
     severity: 'medium',
-    explanationTr: 'İngilizce edilgen yapının ("when considered / carried out by") Türkçe sözdizimine yapay aktarımı.',
-    explanationEn: 'English-calqued passive/participial construction that flattens Turkish syntax.',
-    replacementHintTr: 'Etken veya doğal Türkçe edilgen kurgu kullanın ("dikkate alındığında", "araştırmacılarca yürütülen...").',
-    replacementHintEn: 'Prefer natural active voice or idiomatic Turkish passive morphology.',
+    explanationTr: '"-bir şekilde" zarf kalabalığı veya "tarafından ... edilmektedir" çeviri kokan edilgen yapı.',
+    explanationEn: 'English-calqued "-bir şekilde" adverbial or "tarafından ... edil-" passive syntax.',
+    replacementHintTr: 'Tek sözcüklü belirteç ("doğrudan", "ayrıntısıyla") veya doğal etken/edilgen Türkçe kurgu seçin.',
+    replacementHintEn: 'Prefer concise Turkish adverbs or idiomatic active/passive morphology.',
   },
   {
-    regex: /\b[\p{L}]+(maktadır|mektedir|taktadır|tektedir)\b/giu,
+    regex: RE_TR_NEGPAR,
+    category: 'negative_parallelism',
+    severity: 'medium',
+    explanationTr: 'LLM’lerin sık tekrarladığı "sadece X değil, Y" karşıtlık şablonu.',
+    explanationEn: 'Stock LLM negative-parallelism template ("not just X, but Y").',
+    replacementHintTr: 'İki yargıyı doğrudan ve yalın biçimde birleştirin.',
+    replacementHintEn: 'State both claims directly without the antithetical frame.',
+  },
+  {
+    regex: RE_TR_HEM_DE,
+    category: 'negative_parallelism',
+    severity: 'low',
+    explanationTr: 'Türkçe GPT-4/4o korpusunda en yüksek log-odds değerine sahip (z=+11.3) "hem ... hem de" simetrisi.',
+    explanationEn: 'Top-ranked Turkish AI bigram (z=+11.3 in corpus): symmetrical "hem ... hem de" pairing.',
+    replacementHintTr: 'Paragrafta birden fazla kullanıldıysa birini yalın "ve" ya da iki ayrı yan tümceye çevirin.',
+    replacementHintEn: 'Reduce repeated symmetrical pairings in the same paragraph.',
+  },
+  {
+    regex: RE_TR_TRIAD,
+    category: 'triadic_list',
+    severity: 'low',
+    explanationTr: 'Yapay zekâ metinlerinde ritmik dolgu olarak tekrarlanan üçlü sıralama (A, B ve C).',
+    explanationEn: 'Rule-of-three enumeration (A, B, and C) often overused by LLMs.',
+    replacementHintTr: 'Yalnızca gerçekten gerekli öğeleri bırakın veya listeyi iki cümleye dağıtın.',
+    replacementHintEn: 'Keep only essential items or break the triad apart.',
+  },
+  {
+    regex: RE_TR_FALSE_RANGE,
+    category: 'false_range',
+    severity: 'low',
+    explanationTr: 'İngilizce "from X to Y" yapısını andıran genelleştirici aralık kalıbı.',
+    explanationEn: 'Broad "from X to Y" range framing common in synthetic prose.',
+    replacementHintTr: 'Somut kapsamı doğrudan adlandırın.',
+    replacementHintEn: 'Name the concrete scope directly.',
+  },
+  {
+    regex: /(?<![\p{L}\p{N}])[\p{L}]+(?:maktadır|mektedir|taktadır|tektedir)(?![\p{L}\p{N}])/giu,
     category: 'copula_chain',
     severity: 'medium',
-    explanationTr: 'Cümle sonlarında tekdüze "-maktadır/-mektedir" bildirme eki yoğunluğu.',
-    explanationEn: 'Overuse of "-maktadır/-mektedir" predicative endings creating robotic cadence.',
-    replacementHintTr: 'Geniş zaman (-r), şimdiki zaman veya doğal akademik fiillerle (-ar, -er, görülür, anlaşılır) çeşitlendirin.',
-    replacementHintEn: 'Vary finite verb endings across sentences (aorist, nominal, or active verbs).',
-  },
-  {
-    regex: /\b(Şüphesiz ki|Kuşkusuz ki|Hiç şüphe yok ki|Dikkat çekici bir şekilde|Çığır açıcı|Dönüm noktası)\b/gi,
-    category: 'inflated_filler',
-    severity: 'medium',
-    explanationTr: 'Bilimsel üslupta kanıtsız abartı yaratan yapay vurgu ifadesi.',
-    explanationEn: 'Unsubstantiated emphatic filler unsuitable for measured academic prose.',
-    replacementHintTr: 'Kanıta dayalı ve ölçülü akademik ifadeler tercih edin.',
-    replacementHintEn: 'Use measured, evidence-grounded academic phrasing.',
+    explanationTr: '"-maktadır/-mektedir" bildirme eki; arka arkaya geldiğinde metne mekanik ritim verir.',
+    explanationEn: 'Predicative "-maktadır/-mektedir" ending; repetitive chains flatten Turkish prose.',
+    replacementHintTr: 'Geniş zaman (-r/-ar/-er), geçmiş zaman (-dı/-di) veya doğal etken fiillerle çeşitlendirin.',
+    replacementHintEn: 'Alternate with aorist (-r/-ar/-er), past (-dı/-di), or active verbs.',
   },
 ];
 
 const ENGLISH_AI_RULES: PatternRule[] = [
   {
-    regex: /\b(Moreover|Furthermore|Additionally|In conclusion|To summarize|In summary|Consequently)\b/g,
+    regex: RE_EN_CONN_RULE,
     category: 'cliche_connector',
     severity: 'high',
-    explanationTr: 'Yapay zekâ metinlerinde paragraf başlarında aşırı sık kullanılan kalıp bağlaç.',
-    explanationEn: 'Formulaic transition word heavily over-indexed by AI detectors.',
-    replacementHintTr: 'Cümleler arasında anlamsal köprü kurun veya daha doğal bağlaçlar seçin.',
-    replacementHintEn: 'Link ideas semantically or vary transitions with natural cadence.',
+    explanationTr: 'İngilizce LLM metinlerinde paragraf başlarında aşırı sık kullanılan kalıp bağlaç.',
+    explanationEn: 'Formulaic transition word heavily over-represented in English LLM output.',
+    replacementHintTr: 'Bağlacı kaldırın veya "still, yet, because, though" gibi yalın geçişler kullanın.',
+    replacementHintEn: 'Drop the signposting or use plain connectors like "still", "yet", or "because".',
   },
   {
-    regex: /\b(delve|tapestry|testament|underscore|pivotal|paramount|multifaceted|nuanced|landscape|paradigm shift|foster|leverage)\b/gi,
-    category: 'inflated_filler',
+    regex: RE_EN_LEX_RULE,
+    category: 'excess_vocab',
     severity: 'high',
-    explanationTr: 'Büyük dil modellerinin en belirgin sözcük imzalarından biri.',
-    explanationEn: 'High-frequency LLM lexical signature flagged by Turnitin and GPTZero.',
-    replacementHintTr: 'Yerine sade, alana özgü ve somut akademik sözcükler kullanın.',
-    replacementHintEn: 'Substitute with plain, domain-specific academic vocabulary.',
+    explanationTr: 'Kobak et al. ve RAID analizlerinde yapay zekâ metinlerinde belirgin biçimde fazla çıkan sözcük.',
+    explanationEn: 'Excess LLM vocabulary flagged by Kobak et al. and our RAID corpus analysis.',
+    replacementHintTr: 'Sade, somut ve alana özgü bir sözcükle değiştirin.',
+    replacementHintEn: 'Replace with a plain, concrete domain word (e.g., use, show, build, help).',
   },
   {
-    regex: /\b(plays a crucial role|of paramount importance|in today's fast-paced world|it is worth noting that|a wide range of|shed light on)\b/gi,
-    category: 'inflated_filler',
-    severity: 'high',
-    explanationTr: 'İçerik derinliği eklemeyen, yüksek tespit olasılıklı kalıp ifade.',
-    explanationEn: 'Stock AI phrase that inflates sentence length without analytical precision.',
-    replacementHintTr: 'Doğrudan olguyu veya ölçülebilir ilişkiyi yazın.',
-    replacementHintEn: 'State the concrete claim or mechanism directly.',
-  },
-  {
-    regex: /\b(facilitate|comprehensive|seamless|robust|holistic|transformative|cutting-edge|groundbreaking)\b/gi,
-    category: 'inflated_filler',
+    regex: RE_EN_TRAILING_ING,
+    category: 'trailing_participle',
     severity: 'medium',
-    explanationTr: 'Yapay zekâ metinlerinde sık tekrarlanan soyut niteleyici.',
-    explanationEn: 'Overused abstract modifier characteristic of synthetic prose.',
-    replacementHintTr: 'Somut ve ölçülebilir sıfatlar tercih edin.',
-    replacementHintEn: 'Use concrete, verifiable descriptors.',
+    explanationTr: 'Cümle sonuna eklenen ", highlighting / ensuring / fostering..." ortaç kuyruğu.',
+    explanationEn: 'Trailing participial gloss (", -ing...") — a strong modern LLM syntactic fingerprint.',
+    replacementHintTr: 'Kuyruğu kısa bir ikinci cümleye ayırın veya doğrudan yükleme bağlayın.',
+    replacementHintEn: 'Split into a crisp follow-up sentence or rewrite with a finite verb.',
+  },
+  {
+    regex: RE_EN_NEGPAR,
+    category: 'negative_parallelism',
+    severity: 'medium',
+    explanationTr: 'LLM’lerin sık tekrarladığı "not just/only X, but Y" karşıtlık kalıbı.',
+    explanationEn: 'Formulaic negative parallelism ("not only/just X, but Y").',
+    replacementHintTr: 'Asıl yargıyı tek ve doğrudan tümceyle ifade edin.',
+    replacementHintEn: 'State the main point directly without the "not just… but…" frame.',
+  },
+  {
+    regex: RE_EN_TRIAD,
+    category: 'triadic_list',
+    severity: 'low',
+    explanationTr: 'Üçlü sıfat/isim listesi (A, B, and C); sıklaştığında yapay ritim oluşturur.',
+    explanationEn: 'Rule-of-three list (A, B, and C); frequent repetition signals LLM cadence.',
+    replacementHintTr: 'En güçlü iki öğeye indirgeyin veya açımlayın.',
+    replacementHintEn: 'Trim to the sharpest two items or expand one concretely.',
+  },
+  {
+    regex: RE_EN_FALSE_RANGE,
+    category: 'false_range',
+    severity: 'low',
+    explanationTr: 'Genişletilmiş "from X to Y" dolgu kalıbı.',
+    explanationEn: 'Broad "from X to Y" framing often used as synthetic filler.',
+    replacementHintTr: 'Somut örnek veya kapsam verin.',
+    replacementHintEn: 'Name the concrete cases directly.',
   },
 ];
 
-const TURKISH_CHARS_REGEX = /[ğüşöçıİĞÜŞÖÇ]/;
-
 export function detectTextLanguage(text: string): 'tr' | 'en' {
-  if (TURKISH_CHARS_REGEX.test(text)) return 'tr';
-  const trWords = (text.match(/\b(ve|ile|bir|bu|için|olan|olarak|gibi|daha|ancak|fakat|ancak|çünkü)\b/gi) || []).length;
-  const enWords = (text.match(/\b(the|and|that|with|for|from|this|which|are|were|however)\b/gi) || []).length;
-  return trWords >= enWords ? 'tr' : 'en';
+  return detectLanguageFast(text);
 }
 
 export function splitParagraphs(text: string): string[] {
-  return text
-    .split(/\n\s*\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  return splitParagraphsFast(text);
 }
 
 export function splitSentences(text: string): string[] {
-  return text
-    .replace(/\n+/g, ' ')
-    .split(/(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ0-9"“(\[])/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  return splitSentencesFast(text);
+}
+
+export function computeSourceOverlapPct(sourceText: string, outputText: string, lang: 'tr' | 'en'): number {
+  const locale = lang === 'tr' ? 'tr-TR' : 'en-US';
+  const norm = (t: string) =>
+    tokenizeWords(t)
+      .map((w) => w.toLocaleLowerCase(locale).replace(/[^\p{L}\p{N}]/gu, ''))
+      .filter((w) => w.length >= 2);
+  const sToks = norm(sourceText);
+  const oToks = norm(outputText);
+  if (sToks.length < 4 || oToks.length < 4) return 0;
+
+  const trigrams = (arr: string[]) => {
+    const set = new Set<string>();
+    for (let i = 0; i <= arr.length - 3; i++) {
+      set.add(`${arr[i]} ${arr[i + 1]} ${arr[i + 2]}`);
+    }
+    return set;
+  };
+  const sSet = trigrams(sToks);
+  const oSet = trigrams(oToks);
+  let shared = 0;
+  for (const g of oSet) if (sSet.has(g)) shared++;
+  return Math.round((shared / Math.max(oSet.size, 1)) * 100);
+}
+
+export function extractVoiceFingerprint(sampleText: string): VoiceFingerprint | null {
+  const trimmed = sampleText.trim();
+  if (!trimmed) return null;
+  const lang = detectLanguageFast(trimmed);
+  const f = extractStylometricFeatures(trimmed, lang);
+  if (f.wordCount < 25) return null;
+  return {
+    wordCount: f.wordCount,
+    sentenceCount: f.sentenceCount,
+    avgSentenceLength: Number(f.map.avgSentenceLength.toFixed(1)),
+    sentenceLengthCV: Number(f.map.sentenceLengthCV.toFixed(2)),
+    sentenceBurstinessStdDev: Number(f.map.sentenceLengthStdDev.toFixed(1)),
+    commaPer100: Number(f.map.commaPer100.toFixed(1)),
+    shortSentencePct: Math.round(f.map.shortSentencePct),
+    longSentencePct: Math.round(f.map.longSentencePct),
+    makMekEndingPct: Math.round(f.map.makMekEndingPct),
+    detectedLanguage: lang,
+  };
+}
+
+function buildCorpusDeltas(
+  lang: 'tr' | 'en',
+  map: Record<string, number>
+): CorpusDimensionDelta[] {
+  const prof = EMPIRICAL_PROFILES[lang];
+  const h = prof.humanMeans;
+  const a = lang === 'tr' ? prof.modernAiMeans : prof.aiMeans;
+
+  const closer = (val: number, hv: number, av: number): 'human' | 'ai' | 'neutral' => {
+    const gap = Math.abs(hv - av);
+    if (gap < 0.01) return 'neutral';
+    const dh = Math.abs(val - hv);
+    const da = Math.abs(val - av);
+    if (Math.abs(dh - da) <= gap * 0.12) return 'neutral';
+    return dh < da ? 'human' : 'ai';
+  };
+
+  if (lang === 'tr') {
+    return [
+      {
+        key: 'sentenceLengthCV',
+        labelTr: 'Ritim Varyasyonu (CV)',
+        labelEn: 'Rhythm Variance (CV)',
+        unit: '',
+        value: Number(map.sentenceLengthCV.toFixed(2)),
+        humanMean: h.sentenceLengthCV,
+        aiMean: a.sentenceLengthCV,
+        closerTo: closer(map.sentenceLengthCV, h.sentenceLengthCV, a.sentenceLengthCV),
+      },
+      {
+        key: 'longSentencePct',
+        labelTr: 'Uzun Cümle (20+ kel.)',
+        labelEn: 'Long Sentences (20+ w)',
+        unit: '%',
+        value: Math.round(map.longSentencePct),
+        humanMean: Math.round(h.longSentencePct),
+        aiMean: Math.round(a.longSentencePct),
+        closerTo: closer(map.longSentencePct, h.longSentencePct, a.longSentencePct),
+      },
+      {
+        key: 'commaPer100',
+        labelTr: 'Virgül / 100 Kelime',
+        labelEn: 'Commas / 100 Words',
+        unit: '',
+        value: Number(map.commaPer100.toFixed(1)),
+        humanMean: h.commaPer100,
+        aiMean: a.commaPer100,
+        closerTo: closer(map.commaPer100, h.commaPer100, a.commaPer100),
+      },
+      {
+        key: 'structuralTellPer100',
+        labelTr: 'Yapısal Kalıp / 100 kel.',
+        labelEn: 'Structural Tells / 100w',
+        unit: '',
+        value: Number(map.structuralTellPer100.toFixed(1)),
+        humanMean: h.structuralTellPer100,
+        aiMean: a.structuralTellPer100,
+        closerTo: closer(map.structuralTellPer100, h.structuralTellPer100, a.structuralTellPer100),
+      },
+      {
+        key: 'aiLexiconPer100',
+        labelTr: 'YZ Sözlüğü / 100 kel.',
+        labelEn: 'AI Lexicon / 100w',
+        unit: '',
+        value: Number(map.aiLexiconPer100.toFixed(1)),
+        humanMean: h.aiLexiconPer100,
+        aiMean: a.aiLexiconPer100,
+        closerTo: closer(map.aiLexiconPer100, h.aiLexiconPer100, a.aiLexiconPer100),
+      },
+      {
+        key: 'humanAnchorPer100',
+        labelTr: 'Doğal Bağ / 100 kel.',
+        labelEn: 'Human Anchors / 100w',
+        unit: '',
+        value: Number(map.humanAnchorPer100.toFixed(1)),
+        humanMean: h.humanAnchorPer100,
+        aiMean: a.humanAnchorPer100,
+        closerTo: closer(map.humanAnchorPer100, h.humanAnchorPer100, a.humanAnchorPer100),
+      },
+    ];
+  }
+
+  return [
+    {
+      key: 'sentenceLengthCV',
+      labelTr: 'Ritim Varyasyonu (CV)',
+      labelEn: 'Rhythm Variance (CV)',
+      unit: '',
+      value: Number(map.sentenceLengthCV.toFixed(2)),
+      humanMean: h.sentenceLengthCV,
+      aiMean: a.sentenceLengthCV,
+      closerTo: closer(map.sentenceLengthCV, h.sentenceLengthCV, a.sentenceLengthCV),
+    },
+    {
+      key: 'shortSentencePct',
+      labelTr: 'Kısa Cümle (≤10 kel.)',
+      labelEn: 'Short Sentences (≤10w)',
+      unit: '%',
+      value: Math.round(map.shortSentencePct),
+      humanMean: Math.round(h.shortSentencePct),
+      aiMean: Math.round(a.shortSentencePct),
+      closerTo: closer(map.shortSentencePct, h.shortSentencePct, a.shortSentencePct),
+    },
+    {
+      key: 'longWordPct',
+      labelTr: 'Uzun Sözcük (8+ harf)',
+      labelEn: 'Long Words (8+ chars)',
+      unit: '%',
+      value: Math.round(map.longWordPct),
+      humanMean: Math.round(h.longWordPct),
+      aiMean: Math.round(a.longWordPct),
+      closerTo: closer(map.longWordPct, h.longWordPct, a.longWordPct),
+    },
+    {
+      key: 'mattr40',
+      labelTr: 'MATTR-40 Çeşitlilik',
+      labelEn: 'MATTR-40 Diversity',
+      unit: '%',
+      value: Number(map.mattr40.toFixed(1)),
+      humanMean: h.mattr40,
+      aiMean: a.mattr40,
+      closerTo: closer(map.mattr40, h.mattr40, a.mattr40),
+    },
+    {
+      key: 'structuralTellPer100',
+      labelTr: 'Yapısal Kalıp / 100 kel.',
+      labelEn: 'Structural Tells / 100w',
+      unit: '',
+      value: Number(map.structuralTellPer100.toFixed(1)),
+      humanMean: h.structuralTellPer100,
+      aiMean: a.structuralTellPer100,
+      closerTo: closer(map.structuralTellPer100, h.structuralTellPer100, a.structuralTellPer100),
+    },
+    {
+      key: 'parenPer100',
+      labelTr: 'Parantez / 100 kel.',
+      labelEn: 'Parentheticals / 100w',
+      unit: '',
+      value: Number(map.parenPer100.toFixed(1)),
+      humanMean: h.parenPer100,
+      aiMean: a.parenPer100,
+      closerTo: closer(map.parenPer100, h.parenPer100, a.parenPer100),
+    },
+  ];
 }
 
 export function analyzeStylometry(
   text: string,
-  forcedLang?: 'tr' | 'en'
+  forcedLang?: 'tr' | 'en',
+  referenceSourceText?: string
 ): { metrics: StylometricMetrics; findings: PatternFinding[] } {
   const trimmed = text.trim();
-  const detectedLanguage = forcedLang ?? detectTextLanguage(trimmed);
+  const detectedLanguage = forcedLang ?? detectLanguageFast(trimmed);
 
   if (!trimmed) {
     return {
@@ -172,9 +491,24 @@ export function analyzeStylometry(
         paragraphCount: 0,
         avgSentenceLength: 0,
         sentenceBurstinessStdDev: 0,
+        sentenceLengthCV: 0,
+        adjSentenceDeltaMean: 0,
+        shortSentencePct: 0,
+        longSentencePct: 0,
+        avgWordLength: 0,
+        longWordPct: 0,
+        mattr40: 0,
         lexicalDiversityPct: 0,
+        commaPer100: 0,
+        parenPer100: 0,
+        uniqueOpenerPct: 0,
         copulaEndingPct: 0,
+        makMekEndingPct: 0,
+        structuralTellPer100: 0,
+        aiLexiconPer100: 0,
+        humanAnchorPer100: 0,
         aiPatternHits: 0,
+        logisticAiPct: 0,
         estimatedAiSignalPct: 0,
         detectedLanguage,
       },
@@ -182,38 +516,11 @@ export function analyzeStylometry(
     };
   }
 
-  const paragraphs = splitParagraphs(trimmed);
-  const sentences = splitSentences(trimmed);
-  const words = trimmed.match(/[\p{L}\p{N}’'-]+/gu) || [];
-  const wordCount = words.length;
-  const sentenceCount = Math.max(sentences.length, 1);
-
-  const sentenceLengths = sentences.map((s) => (s.match(/[\p{L}\p{N}’'-]+/gu) || []).length);
-  const avgSentenceLength =
-    sentenceLengths.reduce((acc, n) => acc + n, 0) / Math.max(sentenceLengths.length, 1);
-
-  const variance =
-    sentenceLengths.reduce((acc, n) => acc + Math.pow(n - avgSentenceLength, 2), 0) /
-    Math.max(sentenceLengths.length, 1);
-  const sentenceBurstinessStdDev = Number(Math.sqrt(variance).toFixed(2));
-
-  const uniqueWords = new Set(words.map((w) => w.toLocaleLowerCase(detectedLanguage === 'tr' ? 'tr-TR' : 'en-US')));
-  const lexicalDiversityPct =
-    wordCount > 0 ? Number(((uniqueWords.size / wordCount) * 100).toFixed(1)) : 0;
-
-  // Copula chain metric (Turkish -maktadır/-mektedir/-dır/-dir at sentence end)
-  let copulaSentenceCount = 0;
-  if (detectedLanguage === 'tr') {
-    for (const s of sentences) {
-      if (/([mk]t[ae]d[ıiuü]r|d[ıiuü]r|t[ıiuü]r)[.!?]?$/i.test(s.trim())) {
-        copulaSentenceCount++;
-      }
-    }
-  }
-  const copulaEndingPct =
-    detectedLanguage === 'tr' ? Number(((copulaSentenceCount / sentenceCount) * 100).toFixed(1)) : 0;
-
+  const raw = extractStylometricFeatures(trimmed, detectedLanguage);
+  const paragraphs = splitParagraphsFast(trimmed);
+  const sentences = splitSentencesFast(trimmed);
   const rules = detectedLanguage === 'tr' ? TURKISH_AI_RULES : ENGLISH_AI_RULES;
+
   const findings: PatternFinding[] = [];
   let counter = 0;
 
@@ -240,56 +547,241 @@ export function analyzeStylometry(
     }
   });
 
-  // Check sentence-opener uniformity
-  const openers = sentences
-    .map((s) => s.split(/\s+/)[0]?.toLocaleLowerCase() || '')
-    .filter(Boolean);
-  const uniqueOpenerRatio = openers.length > 2 ? new Set(openers).size / openers.length : 1;
-
-  // Compute an evidence-grounded synthetic signal percentage (0–98%)
-  const densityPer100Words = wordCount > 0 ? (findings.length / wordCount) * 100 : 0;
-  const highSeverityCount = findings.filter((f) => f.severity === 'high').length;
-  const mediumSeverityCount = findings.filter((f) => f.severity === 'medium').length;
-
-  let signalScore = 4; // baseline minimal noise
-  signalScore += Math.min(42, highSeverityCount * 9 + mediumSeverityCount * 4.5 + densityPer100Words * 2.5);
-
-  if (detectedLanguage === 'tr') {
-    // High density of -maktadır/-mektedir is a huge Turnitin/GPTZero signal in Turkish
-    if (copulaEndingPct >= 50) signalScore += 22;
-    else if (copulaEndingPct >= 30) signalScore += 12;
-    else if (copulaEndingPct >= 15) signalScore += 5;
+  // Document-level structural diagnostics (honest even when zero cliché words remain!)
+  if (sentences.length >= 4 && raw.map.sentenceLengthCV < 0.25) {
+    counter++;
+    findings.push({
+      id: `finding-doc-${counter}`,
+      phrase: `CV ${raw.map.sentenceLengthCV.toFixed(2)}`,
+      category: 'uniform_rhythm',
+      severity: 'medium',
+      explanationTr:
+        'Tüm cümleler birbirine çok yakın uzunlukta. Sözcükler temizlense bile bu tekdüzelik dedektörlerde yapay sinyal üretir.',
+      explanationEn:
+        'Sentence lengths cluster too tightly. Even without clichés, monotone cadence triggers AI detectors.',
+      replacementHintTr: 'Kısa (6–10 kelime) bir tespitle uzun (22–32 kelime) yan tümceli bir cümleyi bir arada kullanın.',
+      replacementHintEn: 'Pair a short 6–10 word statement with a longer 22–32 word multi-clause sentence.',
+      paragraphIndex: 0,
+    });
   }
 
-  // Low burstiness (monotonous sentence length) strongly correlates with AI detectors
-  if (sentenceCount >= 3) {
-    if (sentenceBurstinessStdDev < 3.2) signalScore += 18;
-    else if (sentenceBurstinessStdDev < 4.8) signalScore += 10;
-    else if (sentenceBurstinessStdDev < 6.0) signalScore += 4;
-    else if (sentenceBurstinessStdDev >= 7.5) signalScore -= 2;
+  if (detectedLanguage === 'tr' && raw.wordCount >= 50 && raw.map.commaPer100 > 8.2) {
+    counter++;
+    findings.push({
+      id: `finding-doc-${counter}`,
+      phrase: `${raw.map.commaPer100.toFixed(1)} virgül/100w`,
+      category: 'comma_density',
+      severity: 'low',
+      explanationTr:
+        'Virgül yoğunluğu insan Türkçe ortalamasının (6.0/100w) oldukça üzerinde; GPT-4/4o ortalamasına (8.1) yakın.',
+      explanationEn:
+        'Comma density is well above the human Turkish corpus mean (6.0/100w) and matches GPT-4/4o (8.1/100w).',
+      replacementHintTr: 'Gereksiz bağlaç virgüllerini azaltıp doğal Türkçe ortaçlarla bağlayın.',
+      replacementHintEn: 'Trim unnecessary commas and bind clauses with native Turkish participles.',
+      paragraphIndex: 0,
+    });
   }
 
-  // Low opener diversity
-  if (uniqueOpenerRatio < 0.6) {
-    signalScore += 8;
+  if (sentences.length >= 4 && raw.map.uniqueOpenerPct < 65) {
+    counter++;
+    findings.push({
+      id: `finding-doc-${counter}`,
+      phrase: `${Math.round(raw.map.uniqueOpenerPct)}% benzersiz açılış`,
+      category: 'uniform_openers',
+      severity: 'low',
+      explanationTr: 'Birden fazla cümle aynı sözcükle başlıyor.',
+      explanationEn: 'Several sentences begin with the exact same opening word.',
+      replacementHintTr: 'Cümle açılışlarını özne, zaman zarfı veya doğrudan olguyla çeşitlendirin.',
+      replacementHintEn: 'Vary sentence openings across subjects, conditions, and concrete facts.',
+      paragraphIndex: 0,
+    });
   }
 
-  // Clamp cleanly between 2% and 97%
-  const estimatedAiSignalPct = Math.max(2, Math.min(97, Math.round(signalScore)));
+  // Empirical logistic regression probability from our 2,260-document corpus
+  const prof = EMPIRICAL_PROFILES[detectedLanguage];
+  let logProb = scoreLogisticProbability(prof.model, raw.vector);
+  if (detectedLanguage === 'tr' && prof.modelModern) {
+    // Blend general TR model (79.8% CV) and modern GPT-4/4o TR model (92.8% CV)
+    const modernProb = scoreLogisticProbability(prof.modelModern, raw.vector);
+    logProb = 0.45 * logProb + 0.55 * modernProb;
+  }
+
+  // Honest calibration floor: never drop below a small conservative range purely by deleting banned words
+  // (because token-level perplexity cannot be measured client-side)
+  let structuralPenalty = 0;
+  if (detectedLanguage === 'tr' && raw.map.makMekEndingPct >= 50) structuralPenalty += 12;
+  else if (detectedLanguage === 'tr' && raw.map.makMekEndingPct >= 35) structuralPenalty += 6;
+  if (raw.sentenceCount >= 4 && raw.map.sentenceLengthCV < 0.22) structuralPenalty += 10;
+  if (raw.wordCount < 30) {
+    // Very short inputs are uncertain; pull slightly toward 50% instead of overclaiming 2%
+    logProb = 0.55 * logProb + 0.45 * 0.45;
+  }
+
+  const logisticAiPct = Math.round(logProb * 100);
+  const estimatedAiSignalPct = Math.max(6, Math.min(97, Math.round(logisticAiPct + structuralPenalty)));
+
+  const sourceOverlapPct =
+    referenceSourceText && referenceSourceText.trim()
+      ? computeSourceOverlapPct(referenceSourceText, trimmed, detectedLanguage)
+      : undefined;
 
   return {
     metrics: {
-      wordCount,
-      sentenceCount,
-      paragraphCount: paragraphs.length,
-      avgSentenceLength: Number(avgSentenceLength.toFixed(1)),
-      sentenceBurstinessStdDev,
-      lexicalDiversityPct,
-      copulaEndingPct,
+      wordCount: raw.wordCount,
+      sentenceCount: Math.max(raw.sentenceCount, 1),
+      paragraphCount: raw.paragraphCount,
+      avgSentenceLength: Number(raw.map.avgSentenceLength.toFixed(1)),
+      sentenceBurstinessStdDev: Number(raw.map.sentenceLengthStdDev.toFixed(2)),
+      sentenceLengthCV: Number(raw.map.sentenceLengthCV.toFixed(2)),
+      adjSentenceDeltaMean: Number(raw.map.adjSentenceDeltaMean.toFixed(1)),
+      shortSentencePct: Math.round(raw.map.shortSentencePct),
+      longSentencePct: Math.round(raw.map.longSentencePct),
+      avgWordLength: Number(raw.map.avgWordLength.toFixed(2)),
+      longWordPct: Math.round(raw.map.longWordPct),
+      mattr40: Number(raw.map.mattr40.toFixed(1)),
+      lexicalDiversityPct: Number(raw.lexicalDiversityPct.toFixed(1)),
+      commaPer100: Number(raw.map.commaPer100.toFixed(1)),
+      parenPer100: Number(raw.map.parenPer100.toFixed(1)),
+      uniqueOpenerPct: Math.round(raw.map.uniqueOpenerPct),
+      copulaEndingPct: Number(raw.copulaEndingPct.toFixed(1)),
+      makMekEndingPct: Number(raw.map.makMekEndingPct.toFixed(1)),
+      structuralTellPer100: Number(raw.map.structuralTellPer100.toFixed(2)),
+      aiLexiconPer100: Number(raw.map.aiLexiconPer100.toFixed(2)),
+      humanAnchorPer100: Number(raw.map.humanAnchorPer100.toFixed(2)),
       aiPatternHits: findings.length,
+      sourceOverlapPct,
+      logisticAiPct,
       estimatedAiSignalPct,
       detectedLanguage,
+      corpusDeltas: buildCorpusDeltas(detectedLanguage, raw.map),
     },
     findings,
   };
+}
+
+export function buildDeterministicChangeNotes(params: {
+  lang: 'tr' | 'en';
+  sourceFindings: PatternFinding[];
+  outputFindings: PatternFinding[];
+  sourceMetrics: StylometricMetrics;
+  outputMetrics: StylometricMetrics;
+  sourceRag?: RagAuditSnapshot;
+  outputRag?: RagAuditSnapshot;
+  semanticDeAnchored: boolean;
+  usedPersonalVoice: boolean;
+}): RewriteChangeNote[] {
+  const {
+    lang,
+    sourceFindings,
+    outputFindings,
+    sourceMetrics,
+    outputMetrics,
+    sourceRag,
+    outputRag,
+    semanticDeAnchored,
+    usedPersonalVoice,
+  } = params;
+
+  const notes: RewriteChangeNote[] = [];
+
+  if (sourceRag && outputRag) {
+    notes.push({
+      originalSnippet: `${sourceRag.aiNeighborCount}/${sourceRag.k} AI corpus neighbors (${sourceRag.hybridAiPct}%)`,
+      revisedSnippet: `${outputRag.aiNeighborCount}/${outputRag.k} AI corpus neighbors (${outputRag.hybridAiPct}%)`,
+      reasonTr: outputRag.embeddingUsed
+        ? 'gemini-embedding-2 ve 20 boyutlu üslup vektörüyle yapılan en yakın komşu (RAG k-NN) denetiminde metnin komşuluk dağılımı güncellendi.'
+        : '20 boyutlu üslup vektörü ve TF-IDF ile yapılan RAG en yakın komşu denetiminde metnin dağılımı güncellendi.',
+      reasonEn: outputRag.embeddingUsed
+        ? 'Hybrid RAG k-NN audit (gemini-embedding-2 + 20-dim stylometry) shifted the passage away from the AI corpus neighborhood.'
+        : 'Hybrid RAG k-NN audit (20-dim stylometry + TF-IDF) shifted the passage away from the AI corpus neighborhood.',
+      category: 'rag_neighborhood',
+    });
+  }
+
+  if (semanticDeAnchored && outputMetrics.sourceOverlapPct !== undefined) {
+    const rebuiltPct = Math.max(0, 100 - outputMetrics.sourceOverlapPct);
+    notes.push({
+      originalSnippet: lang === 'tr' ? 'Doğrudan kaynak cümle iskeleti' : 'Original AI syntactic skeleton',
+      revisedSnippet:
+        lang === 'tr'
+          ? `%${rebuiltPct} oranında yeni söz dizimi (3-gram örtüşmesi: %${outputMetrics.sourceOverlapPct})`
+          : `${rebuiltPct}% fresh phrasing (3-gram overlap: ${outputMetrics.sourceOverlapPct}%)`,
+      reasonTr:
+        'Kaynak metin önce yalın olgusal notlara ayrıştırıldı, ardından bu notlardan özgün cümlelerle yeniden yazıldı.',
+      reasonEn:
+        'Source prose was first distilled into unstyled factual notes, then drafted fresh so original AI clause order could not leak through.',
+      category: 'semantic_rebuild',
+    });
+  }
+
+  // Group removed high/medium phrase findings
+  const outPhraseSet = new Set(outputFindings.map((f) => f.phrase.toLocaleLowerCase(lang === 'tr' ? 'tr-TR' : 'en-US')));
+  const removed = sourceFindings.filter(
+    (f) =>
+      !outPhraseSet.has(f.phrase.toLocaleLowerCase(lang === 'tr' ? 'tr-TR' : 'en-US')) &&
+      f.category !== 'uniform_rhythm' &&
+      f.category !== 'comma_density' &&
+      f.category !== 'uniform_openers'
+  );
+  const removedConnectors = Array.from(
+    new Set(removed.filter((f) => f.category === 'cliche_connector').map((f) => f.phrase))
+  ).slice(0, 5);
+  if (removedConnectors.length > 0) {
+    notes.push({
+      originalSnippet: removedConnectors.join(' · '),
+      revisedSnippet: lang === 'tr' ? 'Doğrudan anlamsal geçişlerle değiştirildi' : 'Replaced with direct semantic links',
+      reasonTr: `${removedConnectors.length} basmakalıp geçiş bağlacı temizlendi.`,
+      reasonEn: `Removed ${removedConnectors.length} formulaic transition connector(s) flagged in the AI corpus.`,
+      category: 'cliche_connector',
+    });
+  }
+
+  const removedLex = Array.from(
+    new Set(
+      removed
+        .filter((f) => f.category === 'inflated_filler' || f.category === 'excess_vocab' || f.category === 'calqued_passive')
+        .map((f) => f.phrase)
+    )
+  ).slice(0, 6);
+  if (removedLex.length > 0) {
+    notes.push({
+      originalSnippet: removedLex.join(' · '),
+      revisedSnippet: lang === 'tr' ? 'Yalın, somut ifadelerle yeniden kuruldu' : 'Rewritten with plain, concrete wording',
+      reasonTr: 'Yapay zekâ korpusunda aşırı sık çıkan dolgu/çeviri ifadeler çıkarıldı.',
+      reasonEn: 'Replaced excess LLM vocabulary and calqued filler with plain domain language.',
+      category: 'excess_vocab',
+    });
+  }
+
+  if (Math.abs(outputMetrics.sentenceLengthCV - sourceMetrics.sentenceLengthCV) >= 0.04) {
+    notes.push({
+      originalSnippet: `CV ${sourceMetrics.sentenceLengthCV} (σ=${sourceMetrics.sentenceBurstinessStdDev})`,
+      revisedSnippet: `CV ${outputMetrics.sentenceLengthCV} (σ=${outputMetrics.sentenceBurstinessStdDev})`,
+      reasonTr: 'Cümle uzunluk dağılımı gerçek insan korpus ritmine yaklaştırıldı.',
+      reasonEn: 'Adjusted sentence-length distribution toward the empirical human corpus variance.',
+      category: 'rhythm_variance',
+    });
+  }
+
+  if (lang === 'tr' && sourceMetrics.makMekEndingPct > outputMetrics.makMekEndingPct + 5) {
+    notes.push({
+      originalSnippet: `%${sourceMetrics.makMekEndingPct} "-maktadır/-mektedir"`,
+      revisedSnippet: `%${outputMetrics.makMekEndingPct} "-maktadır/-mektedir"`,
+      reasonTr: 'Tekdüze bildirme eki kapanışları geniş zaman ve doğal fiil çekimleriyle çeşitlendirildi.',
+      reasonEn: 'Diversified consecutive Turkish "-maktadır/-mektedir" endings into natural finite tenses.',
+      category: 'copula_chain',
+    });
+  }
+
+  if (usedPersonalVoice) {
+    notes.push({
+      originalSnippet: lang === 'tr' ? 'Genel üslup profili' : 'Generic corpus baseline',
+      revisedSnippet: lang === 'tr' ? 'Kişisel yazı örneği referansı' : 'Personal voice sample exemplar',
+      reasonTr: 'Paylaştığınız kendi yazı örneğiniz RAG sisteminde birincil insan referansı olarak kullanıldı.',
+      reasonEn: 'Your own writing sample was injected as the primary human style exemplar during retrieval.',
+      category: 'personal_voice',
+    });
+  }
+
+  return notes.slice(0, 6);
 }

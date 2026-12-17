@@ -6,7 +6,7 @@ export type WritingRegister = 'academic' | 'editorial' | 'technical' | 'conversa
 
 export type RewriteDepth = 'light' | 'balanced' | 'deep';
 
-export type OutputViewMode = 'clean' | 'diff' | 'audit';
+export type OutputViewMode = 'clean' | 'diff' | 'audit' | 'rag';
 
 export type NavSection = 'studio' | 'documents' | 'extension' | 'opensource';
 
@@ -19,7 +19,14 @@ export interface PatternFinding {
     | 'calqued_passive'
     | 'inflated_filler'
     | 'uniform_rhythm'
-    | 'triadic_list';
+    | 'triadic_list'
+    | 'negative_parallelism'
+    | 'trailing_participle'
+    | 'excess_vocab'
+    | 'false_range'
+    | 'em_dash_overuse'
+    | 'uniform_openers'
+    | 'comma_density';
   severity: 'high' | 'medium' | 'low';
   explanationTr: string;
   explanationEn: string;
@@ -28,16 +35,105 @@ export interface PatternFinding {
   paragraphIndex: number;
 }
 
+export interface CorpusDimensionDelta {
+  key: string;
+  labelTr: string;
+  labelEn: string;
+  unit: string;
+  value: number;
+  humanMean: number;
+  aiMean: number;
+  closerTo: 'human' | 'ai' | 'neutral';
+}
+
 export interface StylometricMetrics {
   wordCount: number;
   sentenceCount: number;
   paragraphCount: number;
   avgSentenceLength: number;
   sentenceBurstinessStdDev: number;
+  sentenceLengthCV: number;
+  adjSentenceDeltaMean: number;
+  shortSentencePct: number;
+  longSentencePct: number;
+  avgWordLength: number;
+  longWordPct: number;
+  mattr40: number;
   lexicalDiversityPct: number;
+  commaPer100: number;
+  parenPer100: number;
+  uniqueOpenerPct: number;
   copulaEndingPct: number;
+  makMekEndingPct: number;
+  structuralTellPer100: number;
+  aiLexiconPer100: number;
+  humanAnchorPer100: number;
   aiPatternHits: number;
+  sourceOverlapPct?: number;
+  logisticAiPct: number;
   estimatedAiSignalPct: number;
+  detectedLanguage: 'tr' | 'en';
+  corpusDeltas?: CorpusDimensionDelta[];
+}
+
+export interface RagRetrievedExample {
+  id: string;
+  label: 'human' | 'ai';
+  register: WritingRegister | 'personal';
+  dataset: string;
+  model: string;
+  snippet: string;
+  traits: string[];
+  similarityPct: number;
+  isPersonalVoice?: boolean;
+}
+
+export interface RagTriggeredRule {
+  id: string;
+  titleTr: string;
+  titleEn: string;
+  guidanceTr: string;
+  guidanceEn: string;
+  observed: string;
+  target: string;
+}
+
+export interface RagAuditSnapshot {
+  knnAiPct: number;
+  logisticAiPct: number;
+  hybridAiPct: number;
+  k: number;
+  aiNeighborCount: number;
+  humanNeighborCount: number;
+  embeddingUsed: boolean;
+}
+
+export interface RagContextSummary {
+  embeddingModel: string;
+  indexSize: number;
+  languagePoolSize: number;
+  embeddingUsed: boolean;
+  sourceAudit: RagAuditSnapshot;
+  outputAudit?: RagAuditSnapshot;
+  humanExemplars: RagRetrievedExample[];
+  aiAntiPatterns: RagRetrievedExample[];
+  triggeredRules: RagTriggeredRule[];
+  usedPersonalVoice: boolean;
+  passesRun: number;
+  semanticDeAnchored: boolean;
+  fidelityNote?: string;
+}
+
+export interface VoiceFingerprint {
+  wordCount: number;
+  sentenceCount: number;
+  avgSentenceLength: number;
+  sentenceLengthCV: number;
+  sentenceBurstinessStdDev: number;
+  commaPer100: number;
+  shortSentencePct: number;
+  longSentencePct: number;
+  makMekEndingPct: number;
   detectedLanguage: 'tr' | 'en';
 }
 
@@ -57,6 +153,7 @@ export interface HumanizeResponse {
   sourceFindings: PatternFinding[];
   outputFindings: PatternFinding[];
   changeNotes: RewriteChangeNote[];
+  ragContext?: RagContextSummary;
 }
 
 export interface StudioSession {
@@ -73,6 +170,7 @@ export interface StudioSession {
   changeNotes?: RewriteChangeNote[];
   sourceFindings?: PatternFinding[];
   outputFindings?: PatternFinding[];
+  ragContext?: RagContextSummary;
   updatedAt: string;
   sourceFileName?: string;
 }

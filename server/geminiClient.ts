@@ -1,6 +1,13 @@
 import { GoogleGenAI } from '@google/genai';
 
 let cachedClient: GoogleGenAI | null = null;
+// Circuit breaker: if gemini-4-hydrogen hits 503 or stalls, temporarily route to gemini-3.5-flash-lite for 2 minutes
+let primaryModelCooldownUntil = 0;
+
+// Tiny in-memory LRU cache for query embeddings so re-auditing the same text is instant & saves free-tier RPM
+const embeddingCache = new Map<string, Float32Array>();
+const MAX_EMBED_CACHE = 80;
+let embedCooldownUntil = 0;
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -50,6 +57,8 @@ export interface ResilientInteractionParams {
   input: string | Array<Record<string, unknown>>;
   system_instruction?: string;
   thinking_level?: 'low' | 'medium' | 'high';
+  seed?: number;
+  preferFast?: boolean;
   response_format?: {
     type: 'text';
     mime_type: 'application/json';
@@ -72,27 +81,97 @@ export async function createInteractionWithFallback(params: ResilientInteraction
     if (params.response_format) {
       payload.response_format = params.response_format;
     }
+    // Never pass temperature/top_p to gemini-4-hydrogen or top_k to any model
+    const genConfig: Record<string, unknown> = {};
     if (model === 'gemini-4-hydrogen' && params.thinking_level) {
-      payload.generation_config = { thinking_level: params.thinking_level };
+      genConfig.thinking_level = params.thinking_level;
+    }
+    if (typeof params.seed === 'number') {
+      genConfig.seed = params.seed;
+    }
+    if (Object.keys(genConfig).length > 0) {
+      payload.generation_config = genConfig;
     }
     return payload;
   };
 
-  // Try gemini-4-hydrogen once with a 22s timeout; if overloaded or slow, switch straight to gemini-3.5-flash-lite
-  try {
-    return await withTimeout(
-      ai.interactions.create(buildPayload('gemini-4-hydrogen') as never),
-      22000
-    );
-  } catch (err) {
-    if (!isTransientOrTimeoutError(err)) {
-      throw err;
+  const now = Date.now();
+  if (!params.preferFast && now >= primaryModelCooldownUntil) {
+    try {
+      return await withTimeout(
+        ai.interactions.create(buildPayload('gemini-4-hydrogen') as never),
+        18000
+      );
+    } catch (err) {
+      if (!isTransientOrTimeoutError(err)) {
+        throw err;
+      }
+      primaryModelCooldownUntil = Date.now() + 2 * 60 * 1000;
     }
   }
 
-  // Fast fallback to free-tier compatible gemini-3.5-flash-lite with a 25s timeout
   return await withTimeout(
     ai.interactions.create(buildPayload('gemini-3.5-flash-lite') as never),
-    25000
+    28000
   );
+}
+
+/**
+ * Generates an L2-normalized 256-dim embedding using free-tier `gemini-embedding-2`.
+ * Returns null gracefully if rate-limited, offline, or timed out so the RAG engine
+ * seamlessly falls back to TF-IDF + 20-dim stylometric hybrid retrieval.
+ */
+export async function embedTextWithGemini(
+  text: string,
+  outputDimensionality = 256
+): Promise<Float32Array | null> {
+  if (!process.env.GEMINI_API_KEY) return null;
+  const now = Date.now();
+  if (now < embedCooldownUntil) return null;
+
+  const snippet = text.trim().slice(0, 1800);
+  if (!snippet) return null;
+
+  const cacheKey = `${outputDimensionality}:${snippet.length}:${snippet.slice(0, 120)}:${snippet.slice(-80)}`;
+  const cached = embeddingCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const ai = getGeminiClient();
+    const res = await withTimeout(
+      ai.models.embedContent({
+        model: 'gemini-embedding-2',
+        contents: [{ role: 'user', parts: [{ text: snippet }] }],
+        config: {
+          outputDimensionality,
+          taskType: 'SEMANTIC_SIMILARITY',
+        },
+      }),
+      4000
+    );
+    const values = res.embeddings?.[0]?.values;
+    if (!values || values.length === 0) return null;
+
+    const vec = new Float32Array(values.length);
+    let norm = 0;
+    for (let i = 0; i < values.length; i++) {
+      vec[i] = values[i];
+      norm += values[i] * values[i];
+    }
+    norm = Math.sqrt(norm) || 1;
+    for (let i = 0; i < vec.length; i++) vec[i] /= norm;
+
+    if (embeddingCache.size >= MAX_EMBED_CACHE) {
+      const oldest = embeddingCache.keys().next().value;
+      if (oldest !== undefined) embeddingCache.delete(oldest);
+    }
+    embeddingCache.set(cacheKey, vec);
+    return vec;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+      embedCooldownUntil = Date.now() + 45 * 1000;
+    }
+    return null;
+  }
 }

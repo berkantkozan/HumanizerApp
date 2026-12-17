@@ -6,6 +6,7 @@ import multer from 'multer';
 import { analyzeStylometry } from './src/shared/stylometry.ts';
 import { humanizeDocument, humanizeParagraph } from './server/humanizer.ts';
 import { generateDocxBuffer, generatePdfBuffer, parseUploadedDocument } from './server/documents.ts';
+import { getRagIndexStats, queryStyleRag, searchRagCorpus } from './server/ragEngine.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -35,6 +36,12 @@ function extractApiErrorMessage(err: unknown): { status: number; message: string
       message: 'AI models are experiencing a temporary demand spike. Please try again in a few seconds.',
     };
   }
+  if (msg.includes('REQUEST_TIMEOUT')) {
+    return {
+      status: 504,
+      message: 'The AI model took too long to respond. Please try again.',
+    };
+  }
   return { status: 500, message: msg };
 }
 
@@ -59,16 +66,46 @@ async function startServer() {
     res.json({ status: 'ok', service: 'kalem-studio' });
   });
 
-  app.post('/api/analyze', (req, res) => {
+  app.get('/api/rag/stats', (_req, res) => {
+    const stats = getRagIndexStats();
+    if (!stats) {
+      res.status(404).json({ error: 'Style-RAG index is not built yet.' });
+      return;
+    }
+    res.json(stats);
+  });
+
+  app.get('/api/rag/corpus', (req, res) => {
+    const lang = req.query.lang === 'tr' || req.query.lang === 'en' ? req.query.lang : 'all';
+    const label = req.query.label === 'human' || req.query.label === 'ai' ? req.query.label : 'all';
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 8;
+    res.json(searchRagCorpus({ lang, label, query, limit: Number.isFinite(limit) ? limit : 8 }));
+  });
+
+  app.post('/api/analyze', async (req, res) => {
     try {
-      const { text, language } = req.body as { text?: string; language?: 'auto' | 'tr' | 'en' };
+      const { text, language, register } = req.body as {
+        text?: string;
+        language?: 'auto' | 'tr' | 'en';
+        register?: 'academic' | 'editorial' | 'technical' | 'conversational';
+      };
       if (!text || typeof text !== 'string') {
         res.status(400).json({ error: 'Text is required for analysis.' });
         return;
       }
       const forcedLang = language === 'tr' || language === 'en' ? language : undefined;
       const result = analyzeStylometry(text, forcedLang);
-      res.json(result);
+      const rag = await queryStyleRag({
+        text,
+        lang: result.metrics.detectedLanguage,
+        register: register || 'academic',
+        includeEmbedding: true,
+      });
+      res.json({
+        ...result,
+        ragAudit: rag?.audit,
+      });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
@@ -77,7 +114,7 @@ async function startServer() {
 
   app.post('/api/humanize', async (req, res) => {
     try {
-      const { text, language, register, depth, preserveCitations } = req.body;
+      const { text, language, register, depth, preserveCitations, userVoiceSample } = req.body;
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Please provide text to humanize.' });
         return;
@@ -86,6 +123,8 @@ async function startServer() {
         res.status(400).json({ error: 'Text exceeds 45,000 character limit per request.' });
         return;
       }
+      const safeVoiceSample =
+        typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
 
       const result = await humanizeDocument({
         text,
@@ -93,6 +132,7 @@ async function startServer() {
         register,
         depth,
         preserveCitations,
+        userVoiceSample: safeVoiceSample,
       });
       res.json(result);
     } catch (err) {
@@ -104,16 +144,19 @@ async function startServer() {
 
   app.post('/api/humanize/paragraph', async (req, res) => {
     try {
-      const { paragraph, language, register, preserveCitations } = req.body;
+      const { paragraph, language, register, preserveCitations, userVoiceSample } = req.body;
       if (!paragraph || typeof paragraph !== 'string' || !paragraph.trim()) {
         res.status(400).json({ error: 'Paragraph text is required.' });
         return;
       }
+      const safeVoiceSample =
+        typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
       const result = await humanizeParagraph({
         paragraph,
         language,
         register,
         preserveCitations,
+        userVoiceSample: safeVoiceSample,
       });
       res.json(result);
     } catch (err) {

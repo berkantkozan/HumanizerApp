@@ -22,6 +22,7 @@ import type {
   HumanizeResponse,
   NavSection,
   PatternFinding,
+  RagContextSummary,
   RewriteChangeNote,
   RewriteDepth,
   StudioSession,
@@ -30,6 +31,7 @@ import type {
 } from './shared/types';
 
 const SESSIONS_STORAGE_KEY = 'kalem-sessions-v1';
+const VOICE_SAMPLE_STORAGE_KEY = 'kalem-voice-sample-v1';
 
 function loadSavedSessions(): StudioSession[] {
   try {
@@ -71,6 +73,13 @@ export default function App() {
   const [register, setRegister] = useState<WritingRegister>('academic');
   const [depth, setDepth] = useState<RewriteDepth>('balanced');
   const [preserveCitations, setPreserveCitations] = useState<boolean>(true);
+  const [userVoiceSample, setUserVoiceSample] = useState<string>(() => {
+    try {
+      return localStorage.getItem(VOICE_SAMPLE_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [isHumanizing, setIsHumanizing] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
@@ -82,6 +91,7 @@ export default function App() {
   const [sourceFindingsOverride, setSourceFindingsOverride] = useState<PatternFinding[] | undefined>();
   const [outputFindingsOverride, setOutputFindingsOverride] = useState<PatternFinding[] | undefined>();
   const [changeNotes, setChangeNotes] = useState<RewriteChangeNote[]>([]);
+  const [ragContext, setRagContext] = useState<RagContextSummary | undefined>();
 
   const [sessions, setSessions] = useState<StudioSession[]>(() => loadSavedSessions());
 
@@ -143,6 +153,19 @@ export default function App() {
     });
   };
 
+  const handleChangeVoiceSample = (val: string) => {
+    setUserVoiceSample(val);
+    try {
+      if (val.trim()) {
+        localStorage.setItem(VOICE_SAMPLE_STORAGE_KEY, val);
+      } else {
+        localStorage.removeItem(VOICE_SAMPLE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const handleRunHumanize = async () => {
     if (!sourceText.trim()) return;
     setIsHumanizing(true);
@@ -151,9 +174,10 @@ export default function App() {
     setOutputMetricsOverride(undefined);
     setSourceFindingsOverride(undefined);
     setOutputFindingsOverride(undefined);
+    setRagContext(undefined);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 75000);
+    const timeoutId = setTimeout(() => controller.abort(), 90000);
 
     try {
       const res = await fetch(apiUrl('/api/humanize'), {
@@ -166,6 +190,7 @@ export default function App() {
           register,
           depth,
           preserveCitations,
+          userVoiceSample: userVoiceSample.trim() || undefined,
         }),
       });
       const contentType = res.headers.get('content-type') || '';
@@ -187,6 +212,7 @@ export default function App() {
       setSourceFindingsOverride(typed.sourceFindings);
       setOutputFindingsOverride(typed.outputFindings);
       setChangeNotes(typed.changeNotes || []);
+      setRagContext(typed.ragContext);
 
       saveSessionToHistory({
         id: `${Date.now()}`,
@@ -236,6 +262,7 @@ export default function App() {
           language: humanizeLang === 'auto' ? undefined : humanizeLang,
           register,
           preserveCitations,
+          userVoiceSample: userVoiceSample.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -296,6 +323,7 @@ export default function App() {
     setSourceFindingsOverride(session.sourceFindings);
     setOutputFindingsOverride(session.outputFindings);
     setChangeNotes(session.changeNotes || []);
+    setRagContext(session.ragContext);
     setActiveSection('studio');
   };
 
@@ -389,6 +417,8 @@ export default function App() {
             onChangeDepth={setDepth}
             preserveCitations={preserveCitations}
             onChangePreserveCitations={setPreserveCitations}
+            userVoiceSample={userVoiceSample}
+            onChangeUserVoiceSample={handleChangeVoiceSample}
             isHumanizing={isHumanizing}
             errorMsg={errorMsg}
             onRunHumanize={handleRunHumanize}
@@ -399,6 +429,7 @@ export default function App() {
             sourceFindingsOverride={sourceFindingsOverride}
             outputFindingsOverride={outputFindingsOverride}
             changeNotes={changeNotes}
+            ragContext={ragContext}
             onRerollParagraph={handleRerollParagraph}
             rerollingParagraphIndex={rerollingParagraphIndex}
             t={t}

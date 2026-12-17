@@ -2,6 +2,8 @@ import {
   AlertCircle,
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileUp,
   Moon,
@@ -9,17 +11,24 @@ import {
   RefreshCw,
   Sun,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { diffWords } from 'diff';
 import { useMemo, useRef, useState } from 'react';
 import type { Translations } from '../lib/i18n';
 import { SAMPLE_PRESETS } from '../lib/presets';
-import { analyzeStylometry, splitParagraphs } from '../shared/stylometry';
+import { EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
+import {
+  analyzeStylometry,
+  extractVoiceFingerprint,
+  splitParagraphs,
+} from '../shared/stylometry';
 import type {
   AppLanguage,
   HumanizeLanguage,
   OutputViewMode,
   PatternFinding,
+  RagContextSummary,
   RewriteChangeNote,
   RewriteDepth,
   StylometricMetrics,
@@ -45,6 +54,8 @@ interface StudioViewProps {
   onChangeDepth: (depth: RewriteDepth) => void;
   preserveCitations: boolean;
   onChangePreserveCitations: (val: boolean) => void;
+  userVoiceSample: string;
+  onChangeUserVoiceSample: (val: string) => void;
   isHumanizing: boolean;
   errorMsg: string | null;
   onRunHumanize: () => Promise<void>;
@@ -55,6 +66,7 @@ interface StudioViewProps {
   sourceFindingsOverride?: PatternFinding[];
   outputFindingsOverride?: PatternFinding[];
   changeNotes: RewriteChangeNote[];
+  ragContext?: RagContextSummary;
   onRerollParagraph: (paragraphIndex: number) => Promise<void>;
   rerollingParagraphIndex: number | null;
   t: Translations;
@@ -79,6 +91,8 @@ export function StudioView({
   onChangeDepth,
   preserveCitations,
   onChangePreserveCitations,
+  userVoiceSample,
+  onChangeUserVoiceSample,
   isHumanizing,
   errorMsg,
   onRunHumanize,
@@ -89,6 +103,7 @@ export function StudioView({
   sourceFindingsOverride,
   outputFindingsOverride,
   changeNotes,
+  ragContext,
   onRerollParagraph,
   rerollingParagraphIndex,
   t,
@@ -96,6 +111,7 @@ export function StudioView({
   const [outputView, setOutputView] = useState<OutputViewMode>('clean');
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [isVoiceOpen, setIsVoiceOpen] = useState(false);
   const [selectedFinding, setSelectedFinding] = useState<PatternFinding | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -107,9 +123,15 @@ export function StudioView({
   );
 
   const liveOutputAudit = useMemo(
-    () => analyzeStylometry(humanizedText, forcedLang),
-    [humanizedText, forcedLang]
+    () => analyzeStylometry(humanizedText, forcedLang, sourceText),
+    [humanizedText, forcedLang, sourceText]
   );
+
+  const voiceFingerprint = useMemo(
+    () => extractVoiceFingerprint(userVoiceSample),
+    [userVoiceSample]
+  );
+  const isVoiceActive = Boolean(voiceFingerprint && userVoiceSample.trim().length >= 120);
 
   const sourceMetrics = sourceMetricsOverride ?? liveSourceAudit.metrics;
   const outputMetrics = humanizedText.trim()
@@ -152,13 +174,13 @@ export function StudioView({
   };
 
   const getRiskDescriptor = (pct: number) => {
-    if (pct <= 10) {
+    if (pct <= 32) {
       return {
         label: t.metrics.lowRiskLabel,
         textClass: 'text-[#15803D] dark:text-[#4ADE80]',
       };
     }
-    if (pct <= 35) {
+    if (pct <= 58) {
       return {
         label: t.metrics.moderateRiskLabel,
         textClass: 'text-[#B45309] dark:text-[#FBBF24]',
@@ -171,11 +193,17 @@ export function StudioView({
   };
 
   const renderHighlightedAuditText = (text: string, findings: PatternFinding[]) => {
-    if (!findings.length) {
+    const phraseFindings = findings.filter(
+      (f) =>
+        f.category !== 'uniform_rhythm' &&
+        f.category !== 'comma_density' &&
+        f.category !== 'uniform_openers'
+    );
+    if (!phraseFindings.length) {
       return <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{text}</p>;
     }
     const uniquePhrases = Array.from(
-      new Set(findings.map((f) => f.phrase).filter((p) => p.length > 2))
+      new Set(phraseFindings.map((f) => f.phrase).filter((p) => p.length > 2))
     ).sort((a, b) => b.length - a.length);
 
     if (!uniquePhrases.length) {
@@ -183,14 +211,15 @@ export function StudioView({
     }
 
     const escaped = uniquePhrases.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+    const regex = new RegExp(`(${escaped.join('|')})`, 'giu');
     const parts = text.split(regex);
+    const locale = sourceMetrics.detectedLanguage === 'tr' ? 'tr-TR' : 'en-US';
 
     return (
       <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
         {parts.map((part, idx) => {
-          const match = findings.find(
-            (f) => f.phrase.toLocaleLowerCase() === part.toLocaleLowerCase()
+          const match = phraseFindings.find(
+            (f) => f.phrase.toLocaleLowerCase(locale) === part.toLocaleLowerCase(locale)
           );
           if (!match) return <span key={idx}>{part}</span>;
           return (
@@ -207,6 +236,19 @@ export function StudioView({
       </p>
     );
   };
+
+  const activeProfile = EMPIRICAL_PROFILES[outputMetrics?.detectedLanguage ?? sourceMetrics.detectedLanguage];
+  const rebuiltPct =
+    outputMetrics?.sourceOverlapPct !== undefined
+      ? Math.max(0, 100 - outputMetrics.sourceOverlapPct)
+      : undefined;
+
+  const docLevelFindings = outputFindings.filter(
+    (f) =>
+      f.category === 'uniform_rhythm' ||
+      f.category === 'comma_density' ||
+      f.category === 'uniform_openers'
+  );
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -377,6 +419,83 @@ export function StudioView({
         </div>
       </div>
 
+      {/* Collapsible Personal Voice Sample (injected as primary human RAG exemplar) */}
+      <div className="mt-3 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]">
+        <button
+          type="button"
+          onClick={() => setIsVoiceOpen((prev) => !prev)}
+          aria-expanded={isVoiceOpen}
+          className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-xs transition-colors hover:bg-[#F8F8F6] rounded-xl cursor-pointer dark:hover:bg-[#1B1B20]"
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
+            <UserCheck
+              className={`h-3.5 w-3.5 shrink-0 ${
+                isVoiceActive
+                  ? 'text-[#15803D] dark:text-[#4ADE80]'
+                  : 'text-[#6B6B68] dark:text-[#A1A1AA]'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-medium text-[#18181B] dark:text-[#F4F4F0]">
+              {t.editor.voiceToggle}
+            </span>
+            {isVoiceActive && voiceFingerprint ? (
+              <span className="font-mono-tabular text-[#15803D] dark:text-[#4ADE80]">
+                · {t.editor.voiceActive} ({voiceFingerprint.wordCount}{' '}
+                {appLang === 'tr' ? 'kel.' : 'w'} · CV {voiceFingerprint.sentenceLengthCV} ·{' '}
+                {voiceFingerprint.detectedLanguage.toUpperCase()})
+              </span>
+            ) : (
+              <span className="text-[#6B6B68] dark:text-[#A1A1AA]">
+                · {appLang === 'tr' ? 'isteğe bağlı · RAG birincil referansı' : 'optional · primary RAG exemplar'}
+              </span>
+            )}
+          </div>
+          {isVoiceOpen ? (
+            <ChevronUp className="h-4 w-4 text-[#6B6B68] shrink-0 dark:text-[#A1A1AA]" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-[#6B6B68] shrink-0 dark:text-[#A1A1AA]" />
+          )}
+        </button>
+
+        {isVoiceOpen && (
+          <div className="border-t border-[#E4E4DF] px-4 py-3.5 dark:border-[#27272A]">
+            <textarea
+              value={userVoiceSample}
+              onChange={(e) => onChangeUserVoiceSample(e.target.value)}
+              placeholder={t.editor.voicePlaceholder}
+              rows={4}
+              maxLength={6000}
+              className="w-full resize-y rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3 text-sm leading-relaxed text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:placeholder:text-[#52525B]"
+            />
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              <span>
+                {userVoiceSample.trim() && !isVoiceActive
+                  ? t.editor.voiceTooShort
+                  : isVoiceActive && voiceFingerprint
+                    ? `${appLang === 'tr' ? 'Ölçülen ritim' : 'Measured fingerprint'}: ${
+                        voiceFingerprint.avgSentenceLength
+                      } ${appLang === 'tr' ? 'kel./cümle' : 'w/sent'} · σ ${
+                        voiceFingerprint.sentenceBurstinessStdDev
+                      } · CV ${voiceFingerprint.sentenceLengthCV} · ${
+                        voiceFingerprint.commaPer100
+                      } ${appLang === 'tr' ? 'virgül/100w' : 'commas/100w'}`
+                    : t.editor.voiceHint}
+              </span>
+              {userVoiceSample.trim() && (
+                <button
+                  type="button"
+                  onClick={() => onChangeUserVoiceSample('')}
+                  className="font-medium text-[#6B6B68] hover:text-[#B91C1C] cursor-pointer dark:text-[#A1A1AA] dark:hover:text-[#F87171]"
+                >
+                  {t.editor.voiceClear}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
       {errorMsg && (
         <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-[#B91C1C]/30 bg-[#B91C1C]/8 px-4 py-3 text-sm text-[#B91C1C] dark:border-[#EF4444]/30 dark:bg-[#EF4444]/10 dark:text-[#FCA5A5]">
           <AlertCircle className="h-4 w-4 shrink-0" />
@@ -384,7 +503,7 @@ export function StudioView({
         </div>
       )}
 
-      {/* Split-Pane Editorial Studio (single unified border, zero nested cards) */}
+      {/* Split-Pane Editorial Studio */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -392,7 +511,7 @@ export function StudioView({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`mt-5 grid grid-cols-1 overflow-hidden rounded-xl border bg-[#FFFFFF] transition-colors lg:grid-cols-2 dark:bg-[#151518] ${
+        className={`mt-4 grid grid-cols-1 overflow-hidden rounded-xl border bg-[#FFFFFF] transition-colors lg:grid-cols-2 dark:bg-[#151518] ${
           isDragging
             ? 'border-[#1D4ED8] dark:border-[#3B82F6]'
             : 'border-[#E4E4DF] dark:border-[#27272A]'
@@ -469,7 +588,6 @@ export function StudioView({
             )}
           </div>
 
-          {/* Unboxed typographic metadata bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E4DF] px-5 py-2.5 text-xs text-[#6B6B68] dark:border-[#27272A] dark:text-[#A1A1AA]">
             <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
               <span>{sourceMetrics.wordCount} {appLang === 'tr' ? 'kelime' : 'words'}</span>
@@ -485,7 +603,7 @@ export function StudioView({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className={getRiskDescriptor(sourceMetrics.estimatedAiSignalPct).textClass}>
-                  {sourceMetrics.estimatedAiSignalPct}% AI
+                  {sourceMetrics.estimatedAiSignalPct}%
                 </span>
               </div>
             )}
@@ -494,13 +612,14 @@ export function StudioView({
 
         {/* Right Pane: Humanized Output */}
         <div className="flex flex-col">
-          <div className="flex items-center justify-between gap-3 border-b border-[#E4E4DF] px-5 py-3 dark:border-[#27272A]">
-            <div className="flex items-center gap-1 rounded-lg bg-[#F8F8F6] p-0.5 dark:bg-[#0D0D0F]">
+          <div className="flex items-center justify-between gap-2 border-b border-[#E4E4DF] px-4 py-3 dark:border-[#27272A]">
+            <div className="flex items-center gap-0.5 overflow-x-auto rounded-lg bg-[#F8F8F6] p-0.5 dark:bg-[#0D0D0F]">
               {(
                 [
                   { id: 'clean', label: t.editor.viewClean },
                   { id: 'diff', label: t.editor.viewDiff },
                   { id: 'audit', label: t.editor.viewAudit },
+                  { id: 'rag', label: t.editor.viewRag },
                 ] as const
               ).map((tab) => (
                 <button
@@ -536,6 +655,11 @@ export function StudioView({
           <div className="flex-1">
             {isHumanizing ? (
               <div className="space-y-4 p-5" aria-busy="true">
+                <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                  {appLang === 'tr'
+                    ? 'RAG indeksinden en yakın insan ve YZ örnekleri getiriliyor, notlara ayrıştırılıp sıfırdan yazılıyor...'
+                    : 'Retrieving nearest human & AI exemplars, distilling to raw notes, and drafting fresh prose...'}
+                </p>
                 <div className="h-4 w-11/12 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-full animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-4/5 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
@@ -543,6 +667,122 @@ export function StudioView({
                 <div className="h-4 w-10/12 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-full animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-3/4 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
+              </div>
+            ) : outputView === 'rag' ? (
+              <div className="max-h-[460px] min-h-[380px] space-y-5 overflow-y-auto p-5 text-[#18181B] dark:text-[#F4F4F0]">
+                {!ragContext ? (
+                  <p className="text-sm text-[#6B6B68] dark:text-[#A1A1AA]">{t.metrics.ragEmpty}</p>
+                ) : (
+                  <>
+                    <div className="border-b border-[#E4E4DF] pb-3 dark:border-[#27272A]">
+                      <p className="text-xs font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                        {t.metrics.ragTitle}
+                      </p>
+                      <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                        {ragContext.embeddingUsed ? ragContext.embeddingModel : 'TF-IDF'} + 20-dim stylometry ·{' '}
+                        {ragContext.languagePoolSize} {appLang === 'tr' ? 'indeksli pasaj' : 'indexed passages'} ·{' '}
+                        k={ragContext.sourceAudit.k}: {ragContext.sourceAudit.aiNeighborCount}/
+                        {ragContext.sourceAudit.k}
+                        {ragContext.outputAudit
+                          ? ` → ${ragContext.outputAudit.aiNeighborCount}/${ragContext.outputAudit.k} AI`
+                          : ' AI'}
+                      </p>
+                      <p className="mt-1.5 text-xs text-[#52525B] dark:text-[#A1A1AA]">
+                        {t.metrics.ragIsolationNote}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-semibold text-[#15803D] dark:text-[#4ADE80]">
+                        {t.metrics.ragHumanRefs}
+                      </p>
+                      <div className="mt-2 space-y-2.5">
+                        {ragContext.humanExemplars.map((ex) => (
+                          <div
+                            key={ex.id}
+                            className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3 text-xs dark:border-[#27272A] dark:bg-[#0D0D0F]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[#6B6B68] dark:text-[#A1A1AA]">
+                              <span className="font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                                {ex.isPersonalVoice
+                                  ? appLang === 'tr'
+                                    ? 'Kendi Yazı Örneğiniz'
+                                    : 'Your Writing Sample'
+                                  : ex.dataset}
+                              </span>
+                              <span className="font-mono-tabular">
+                                {ex.register} · {ex.similarityPct}%
+                              </span>
+                            </div>
+                            <p className="mt-1.5 leading-relaxed text-[#3F3F46] dark:text-[#D4D4D8]">
+                              “{ex.snippet.slice(0, 260)}
+                              {ex.snippet.length > 260 ? '…' : ''}”
+                            </p>
+                            <p className="mt-1.5 font-mono-tabular text-[11px] text-[#6B6B68] dark:text-[#A1A1AA]">
+                              {ex.traits.join(' · ')}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-semibold text-[#B91C1C] dark:text-[#F87171]">
+                        {t.metrics.ragAiRefs}
+                      </p>
+                      <div className="mt-2 space-y-2.5">
+                        {ragContext.aiAntiPatterns.slice(0, 2).map((ex) => (
+                          <div
+                            key={ex.id}
+                            className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3 text-xs dark:border-[#27272A] dark:bg-[#0D0D0F]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[#6B6B68] dark:text-[#A1A1AA]">
+                              <span className="font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                                {ex.dataset}
+                              </span>
+                              <span className="font-mono-tabular">
+                                {ex.model} · {ex.similarityPct}%
+                              </span>
+                            </div>
+                            <p className="mt-1.5 leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
+                              “{ex.snippet.slice(0, 240)}
+                              {ex.snippet.length > 240 ? '…' : ''}”
+                            </p>
+                            <p className="mt-1.5 font-mono-tabular text-[11px] text-[#991B1B] dark:text-[#FCA5A5]">
+                              {ex.traits.join(' · ')}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {ragContext.triggeredRules.length > 0 && (
+                      <div>
+                        <p className="text-xs font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                          {t.metrics.ragRulesTitle}
+                        </p>
+                        <ul className="mt-2 space-y-2 text-xs text-[#52525B] dark:text-[#A1A1AA]">
+                          {ragContext.triggeredRules.map((rule) => (
+                            <li
+                              key={rule.id}
+                              className="border-b border-[#E4E4DF] pb-2 last:border-b-0 dark:border-[#27272A]"
+                            >
+                              <div className="flex items-center justify-between gap-2 font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                                <span>{appLang === 'tr' ? rule.titleTr : rule.titleEn}</span>
+                                <span className="font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                                  {rule.observed} → {rule.target}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 leading-relaxed">
+                                {appLang === 'tr' ? rule.guidanceTr : rule.guidanceEn}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ) : !humanizedText.trim() ? (
               <div className="flex h-full min-h-[380px] flex-col items-center justify-center px-8 py-12 text-center">
@@ -588,7 +828,7 @@ export function StudioView({
                 )}
               </div>
             ) : outputView === 'diff' ? (
-              <div className="min-h-[380px] overflow-y-auto p-5 text-[15px] leading-[1.75] text-[#18181B] dark:text-[#F4F4F0]">
+              <div className="max-h-[460px] min-h-[380px] overflow-y-auto p-5 text-[15px] leading-[1.75] text-[#18181B] dark:text-[#F4F4F0]">
                 {diffTokens.map((part, i) => {
                   if (part.added) {
                     return (
@@ -614,7 +854,7 @@ export function StudioView({
                 })}
               </div>
             ) : (
-              <div className="min-h-[380px] space-y-5 overflow-y-auto p-5 text-[#18181B] dark:text-[#F4F4F0]">
+              <div className="max-h-[460px] min-h-[380px] space-y-5 overflow-y-auto p-5 text-[#18181B] dark:text-[#F4F4F0]">
                 <div>
                   <p className="text-xs font-semibold text-[#6B6B68] dark:text-[#A1A1AA]">
                     {t.metrics.detectedStructuresTitle} ({outputFindings.length})
@@ -624,6 +864,16 @@ export function StudioView({
                       {t.metrics.noStructuresLeft}
                     </p>
                   ) : null}
+                  {docLevelFindings.length > 0 && (
+                    <div className="mt-2 space-y-1.5 text-xs text-[#92400E] dark:text-[#FCD34D]">
+                      {docLevelFindings.map((df) => (
+                        <p key={df.id}>
+                          <span className="font-mono-tabular font-semibold">{df.phrase}:</span>{' '}
+                          {appLang === 'tr' ? df.explanationTr : df.explanationEn}
+                        </p>
+                      ))}
+                    </div>
+                  )}
                   <div className="mt-3">
                     {renderHighlightedAuditText(humanizedText, outputFindings)}
                   </div>
@@ -662,7 +912,7 @@ export function StudioView({
                 <span>{outputMetrics.wordCount} {appLang === 'tr' ? 'kelime' : 'words'}</span>
                 <span aria-hidden="true">·</span>
                 <span className={getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass}>
-                  {outputMetrics.estimatedAiSignalPct}% AI
+                  {outputMetrics.estimatedAiSignalPct}%
                 </span>
               </div>
             )}
@@ -670,88 +920,174 @@ export function StudioView({
         </div>
       </div>
 
-      {/* Full-Width 4-Column Stylometric Verification Strip */}
+      {/* Full-Width 4-Column RAG & Stylometric Verification Strip */}
       {outputMetrics && (
-        <section className="mt-6 grid grid-cols-1 divide-y divide-[#E4E4DF] rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#27272A] dark:border-[#27272A] dark:bg-[#151518]">
-          <div className="p-5">
-            <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-              {t.metrics.aiSignal}
-            </p>
-            <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
-              <span className="text-sm text-[#A1A1AA] line-through">
-                {sourceMetrics.estimatedAiSignalPct}%
-              </span>
-              <span
-                className={`text-2xl font-semibold ${
-                  getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass
-                }`}
-              >
-                {outputMetrics.estimatedAiSignalPct}%
-              </span>
+        <>
+          <section className="mt-6 grid grid-cols-1 divide-y divide-[#E4E4DF] rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#27272A] dark:border-[#27272A] dark:bg-[#151518]">
+            <div className="p-5">
+              <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
+                {t.metrics.aiSignal}
+              </p>
+              <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
+                <span className="text-sm text-[#A1A1AA] line-through">
+                  {sourceMetrics.estimatedAiSignalPct}%
+                </span>
+                <span
+                  className={`text-2xl font-semibold ${
+                    getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass
+                  }`}
+                >
+                  {outputMetrics.estimatedAiSignalPct}%
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                {ragContext?.outputAudit
+                  ? `${appLang === 'tr' ? 'k-NN komşu' : 'k-NN neighbors'}: ${
+                      ragContext.sourceAudit.aiNeighborCount
+                    }/${ragContext.sourceAudit.k} → ${ragContext.outputAudit.aiNeighborCount}/${
+                      ragContext.outputAudit.k
+                    } AI`
+                  : getRiskDescriptor(outputMetrics.estimatedAiSignalPct).label}
+              </p>
             </div>
-            <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-              {getRiskDescriptor(outputMetrics.estimatedAiSignalPct).label}
-            </p>
-          </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-              {t.metrics.burstiness}
-            </p>
-            <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
-              <span className="text-sm text-[#A1A1AA]">
-                {sourceMetrics.sentenceBurstinessStdDev}
-              </span>
-              <span className="text-xs text-[#A1A1AA]">→</span>
-              <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-                {outputMetrics.sentenceBurstinessStdDev}
-              </span>
+            <div className="p-5">
+              <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
+                {t.metrics.burstiness}
+              </p>
+              <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
+                <span className="text-sm text-[#A1A1AA]">
+                  {sourceMetrics.sentenceLengthCV}
+                </span>
+                <span className="text-xs text-[#A1A1AA]">→</span>
+                <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                  {outputMetrics.sentenceLengthCV}
+                </span>
+              </div>
+              <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                σ {outputMetrics.sentenceBurstinessStdDev} ·{' '}
+                {appLang === 'tr' ? 'İnsan ort.' : 'Human mean'}: {activeProfile.humanMeans.sentenceLengthCV}
+              </p>
             </div>
-            <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-              {appLang === 'tr' ? 'Hedef: ≥ 6.0 doğal ritim' : 'Target: ≥ 6.0 natural variance'}
-            </p>
-          </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-              {t.metrics.copulaDensity}
-            </p>
-            <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
-              <span className="text-sm text-[#A1A1AA]">
-                {sourceMetrics.detectedLanguage === 'tr'
-                  ? `${sourceMetrics.copulaEndingPct}%`
-                  : 'N/A'}
-              </span>
-              <span className="text-xs text-[#A1A1AA]">→</span>
-              <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+            <div className="p-5">
+              <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
+                {t.metrics.copulaDensity}
+              </p>
+              <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
+                {outputMetrics.detectedLanguage === 'tr' ? (
+                  <>
+                    <span className="text-sm text-[#A1A1AA]">{sourceMetrics.makMekEndingPct}%</span>
+                    <span className="text-xs text-[#A1A1AA]">→</span>
+                    <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                      {outputMetrics.makMekEndingPct}%
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-sm text-[#A1A1AA]">{sourceMetrics.structuralTellPer100}</span>
+                    <span className="text-xs text-[#A1A1AA]">→</span>
+                    <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                      {outputMetrics.structuralTellPer100}
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
                 {outputMetrics.detectedLanguage === 'tr'
-                  ? `${outputMetrics.copulaEndingPct}%`
-                  : 'N/A'}
-              </span>
+                  ? `${appLang === 'tr' ? 'Virgül/100w' : 'Commas/100w'}: ${sourceMetrics.commaPer100} → ${outputMetrics.commaPer100}`
+                  : `${appLang === 'tr' ? 'Uzun kel. (8+)' : 'Long words (8+)'}: ${sourceMetrics.longWordPct}% → ${outputMetrics.longWordPct}%`}
+              </p>
             </div>
-            <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-              {appLang === 'tr' ? 'Yüklem çeşitliliği dengesi' : 'Turkish suffix variety'}
-            </p>
-          </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-              {t.metrics.lexicalRichness}
-            </p>
-            <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
-              <span className="text-sm text-[#A1A1AA]">
-                {sourceMetrics.lexicalDiversityPct}%
-              </span>
-              <span className="text-xs text-[#A1A1AA]">→</span>
-              <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-                {outputMetrics.lexicalDiversityPct}%
-              </span>
+            <div className="p-5">
+              <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
+                {t.metrics.lexicalRichness}
+              </p>
+              <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
+                <span className="text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                  {rebuiltPct !== undefined ? `${rebuiltPct}%` : `${outputMetrics.mattr40}%`}
+                </span>
+              </div>
+              <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                {t.metrics.patternHits}: {sourceFindings.length} → {outputFindings.length} · MATTR {outputMetrics.mattr40}%
+              </p>
             </div>
-            <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-              {t.metrics.patternHits}: {sourceFindings.length} → {outputFindings.length}
-            </p>
-          </div>
-        </section>
+          </section>
+
+          <p className="mt-2.5 text-xs leading-relaxed text-[#6B6B68] dark:text-[#A1A1AA]">
+            {t.metrics.disclaimer}
+            {ragContext?.fidelityNote ? ` (${ragContext.fidelityNote})` : ''}
+          </p>
+
+          {/* Compact Corpus Profile Comparison Table */}
+          {outputMetrics.corpusDeltas && outputMetrics.corpusDeltas.length > 0 && (
+            <section className="mt-6 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4DF] px-5 py-3 dark:border-[#27272A]">
+                <h2 className="text-xs font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+                  {t.metrics.corpusCompareTitle} ({outputMetrics.detectedLanguage.toUpperCase()})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setOutputView('rag')}
+                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer dark:text-[#93C5FD]"
+                >
+                  {appLang === 'tr' ? 'Kullanılan RAG pasajlarını gör →' : 'Inspect RAG exemplars →'}
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#E4E4DF] bg-[#F8F8F6] text-[#6B6B68] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#A1A1AA]">
+                    <tr>
+                      <th className="px-5 py-2.5 font-medium">{appLang === 'tr' ? 'Ölçüt' : 'Dimension'}</th>
+                      <th className="px-4 py-2.5 font-medium font-mono-tabular">{t.metrics.before}</th>
+                      <th className="px-4 py-2.5 font-medium font-mono-tabular">{t.metrics.after}</th>
+                      <th className="px-4 py-2.5 font-medium font-mono-tabular">
+                        {appLang === 'tr' ? 'İnsan Ort.' : 'Human Mean'}
+                      </th>
+                      <th className="px-5 py-2.5 font-medium font-mono-tabular">
+                        {appLang === 'tr' ? 'YZ Ort.' : 'AI Mean'}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E4DF] dark:divide-[#27272A]">
+                    {outputMetrics.corpusDeltas.map((row) => {
+                      const beforeRow = sourceMetrics.corpusDeltas?.find((d) => d.key === row.key);
+                      const afterColor =
+                        row.closerTo === 'human'
+                          ? 'text-[#15803D] dark:text-[#4ADE80]'
+                          : row.closerTo === 'ai'
+                            ? 'text-[#B91C1C] dark:text-[#F87171]'
+                            : 'text-[#18181B] dark:text-[#F4F4F0]';
+                      return (
+                        <tr key={row.key}>
+                          <td className="px-5 py-2.5 text-[#18181B] dark:text-[#F4F4F0]">
+                            {appLang === 'tr' ? row.labelTr : row.labelEn}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                            {beforeRow ? `${beforeRow.value}${row.unit}` : '—'}
+                          </td>
+                          <td className={`px-4 py-2.5 font-mono-tabular font-semibold ${afterColor}`}>
+                            {row.value}
+                            {row.unit}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">
+                            {row.humanMean}
+                            {row.unit}
+                          </td>
+                          <td className="px-5 py-2.5 font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                            {row.aiMean}
+                            {row.unit}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
       )}
 
       {/* Editorial Transformation Notes */}

@@ -50,6 +50,7 @@ export interface Translations {
     viewClean: string;
     viewDiff: string;
     viewAudit: string;
+    viewRag: string;
     copyOutput: string;
     copied: string;
     rerollParagraph: string;
@@ -57,6 +58,12 @@ export interface Translations {
     dropHint: string;
     parsingFile: string;
     editDirectlyHint: string;
+    voiceToggle: string;
+    voiceActive: string;
+    voicePlaceholder: string;
+    voiceHint: string;
+    voiceClear: string;
+    voiceTooShort: string;
   };
   metrics: {
     aiSignal: string;
@@ -69,9 +76,17 @@ export interface Translations {
     lowRiskLabel: string;
     moderateRiskLabel: string;
     highRiskLabel: string;
+    disclaimer: string;
     editorialNotesTitle: string;
     detectedStructuresTitle: string;
     noStructuresLeft: string;
+    corpusCompareTitle: string;
+    ragTitle: string;
+    ragHumanRefs: string;
+    ragAiRefs: string;
+    ragRulesTitle: string;
+    ragIsolationNote: string;
+    ragEmpty: string;
   };
   documentsView: {
     title: string;
@@ -147,9 +162,9 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       exportBtn: 'Dışa Aktar',
     },
     hero: {
-      headline: 'Yapay zekâ izlerinden arınmış, özgün Türkçe ve akademik anlatım',
+      headline: 'Gerçek insan ve YZ veri setleriyle eğitilmiş RAG üslup stüdyosu',
       subhead:
-        'Basmakalıp bağlaçları, tekdüze "-maktadır" zincirlerini ve çeviri kokan tümceleri ayıklar; metninizi gerçek bir insan yazarın doğal ritmiyle yeniden kurar.',
+        'Türkçe ve İngilizce 2.260 açık metinden çıkarılan Style-RAG sistemi; taslağınızı en yakın insan ve yapay zekâ örnekleriyle kıyaslar, metni yalın notlara ayırıp sıfırdan doğal insan ritmiyle yeniden kurar.',
     },
     toolbar: {
       outputLang: 'Dil',
@@ -166,8 +181,8 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       depth: 'Derinlik',
       depths: {
         light: 'Hafif Düzeltme',
-        balanced: 'Dengeli',
-        deep: 'Derin Yapılandırma',
+        balanced: 'RAG Dengeli',
+        deep: 'RAG Derin',
       },
       preserveCitations: 'Atıfları ve terimleri koru',
       presets: 'Örnek metinler',
@@ -175,7 +190,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       presetTrLit: 'Türkçe Literatür Taraması',
       presetEnEssay: 'İngilizce Araştırma Paragrafı',
       humanizeCta: 'İnsanlaştır',
-      humanizing: 'Yeniden kuruluyor...',
+      humanizing: 'RAG ile yeniden kuruluyor...',
     },
     editor: {
       docTitlePlaceholder: 'Belge başlığı (isteğe bağlı)...',
@@ -185,12 +200,13 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       clearText: 'Temizle',
       pastePlaceholder:
         'Yapay zekâ ile oluşturduğunuz metni buraya yapıştırın veya yukarıdan .pdf / .docx belgesi yükleyin...',
-      outputEmptyTitle: 'Özgün metniniz burada oluşacak',
+      outputEmptyTitle: 'RAG ile yeniden kurulan metniniz burada oluşacak',
       outputEmptyDesc:
-        'Sol alana metin girin ya da bir PDF/Word belgesi yükleyin, ardından İnsanlaştır düğmesine basın.',
+        'Sol alana metin girin veya bir belge yükleyin; ardından İnsanlaştır düğmesine basın.',
       viewClean: 'Temiz Metin',
       viewDiff: 'Karşılaştırma',
       viewAudit: 'Kalıp Analizi',
+      viewRag: 'RAG Kaynakları',
       copyOutput: 'Kopyala',
       copied: 'Kopyalandı',
       rerollParagraph: 'Paragrafı Yeniden Yaz',
@@ -198,21 +214,38 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       dropHint: 'PDF, DOCX, TXT veya MD dosyasını buraya bırakın',
       parsingFile: 'Belge okunuyor...',
       editDirectlyHint: 'Çıktı üzerinde doğrudan düzenleme yapabilirsiniz.',
+      voiceToggle: 'Kendi Yazı Tarzını Eşleştir',
+      voiceActive: 'Kişisel örnek etkin',
+      voicePlaceholder:
+        'Daha önce kendi yazdığınız 1–3 paragrafı (en az 25 kelime) buraya yapıştırın. RAG motoru bu örneği birincil insan referansı olarak kullanır (yalnızca tarayıcınızda saklanır)...',
+      voiceHint: 'Yalnızca ritim ve sözdizimi için kullanılır; örnekten bilgi veya konu kopyalanmaz.',
+      voiceClear: 'Örneği Temizle',
+      voiceTooShort: 'Etkinleşmesi için en az 25 kelime ve 120 karakter girin.',
     },
     metrics: {
-      aiSignal: 'Tahmini YZ Sinyali',
-      burstiness: 'Cümle Ritim Sapması (σ)',
-      copulaDensity: '"-maktadır / -dır" Oranı',
-      lexicalRichness: 'Sözcük Çeşitliliği',
+      aiSignal: 'RAG Hibrit YZ Skoru',
+      burstiness: 'Ritim Varyasyonu (CV)',
+      copulaDensity: '"-maktadır" / Yapısal Kalıp',
+      lexicalRichness: 'Söz Dizimi & Sözcük',
       patternHits: 'Tespit Edilen Kalıp',
       before: 'Önce',
       after: 'Sonra',
-      lowRiskLabel: 'Doğal İnsan Ritmi (<%10 Hedefi)',
-      moderateRiskLabel: 'Orta Düzey Kalıp İzi',
-      highRiskLabel: 'Yüksek YZ İmzası',
-      editorialNotesTitle: 'Yapılan Başlıca Üslup Değişiklikleri',
+      lowRiskLabel: 'İnsan korpusuna yakın (açık korpus tahmini)',
+      moderateRiskLabel: 'Karma / sınır bölge',
+      highRiskLabel: 'YZ korpusuna yakın',
+      disclaimer:
+        'Not: Bu skorlar GPTZero veya Turnitin sonucu değil; 2.260 açık Türkçe/İngilizce belge ve gemini-embedding-2 k-NN indeksinden hesaplanan üslup tahminleridir. Kritik teslimlerde kendi yazı örneğinizi ekleyin ve son okumayı elle yapın.',
+      editorialNotesTitle: 'Yapılan Başlıca RAG ve Üslup Değişiklikleri',
       detectedStructuresTitle: 'Tespit Edilen Yapay Zekâ Kalıpları',
-      noStructuresLeft: 'Çıktı metninde basmakalıp yapay zekâ kalıbı tespit edilmedi.',
+      noStructuresLeft: 'Çıktı metninde yüksek riskli basmakalıp yapay zekâ ifadesi tespit edilmedi.',
+      corpusCompareTitle: 'Açık Korpus Ortalamalarıyla Kıyaslama',
+      ragTitle: 'Bu Yazımda Kullanılan RAG Referansları',
+      ragHumanRefs: 'Örnek Alınan Gerçek İnsan Pasajları (Ritim & Sözdizimi)',
+      ragAiRefs: 'Kaçınılan Yakın Yapay Zekâ Anti-Örnekleri',
+      ragRulesTitle: 'Taslağa Göre Tetiklenen Korpus Kuralları',
+      ragIsolationNote:
+        'Bu pasajlar yalnızca cümle ritmi, bağlaç seçimi ve noktalama referansıdır; hiçbir olgu, isim veya konu çıktınıza aktarılmaz.',
+      ragEmpty: 'RAG getirim ayrıntılarını görmek için önce İnsanlaştır düğmesine basın.',
     },
     documentsView: {
       title: 'Belge Çalışma Alanı ve Geçmiş',
@@ -271,15 +304,15 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       copyCode: 'Kodu Kopyala',
     },
     openSourceView: {
-      title: 'Açık Kaynak Mimarisi ve MIT Lisansı',
+      title: 'Style-RAG Bilgi Tabanı, Mimarî ve MIT Lisansı',
       subtitle:
-        'Kalem Studio herkesin erişimine açık, şeffaf ve topluluk katkısına hazır bir açık kaynak projedir.',
-      principlesTitle: 'Neden Yüzde 10 Altı Yapay Zekâ İzi Hedefleniyor?',
-      turkishRulesTitle: 'Türkçe Modellerde Temizlenen Yapısal Kalıplar',
+        'Kalem Studio, 2.260 gerçek Türkçe ve İngilizce belgeyle eğitilmiş açık kaynaklı, şeffaf bir hibrit RAG üslup motorudur.',
+      principlesTitle: 'Çift Uzaylı Hibrit Style-RAG Nasıl Çalışır?',
+      turkishRulesTitle: 'Ampirik Veri Setlerinden Öğrenilen Yapısal Farklar',
       licenseTitle: 'MIT Lisansı',
-      githubReadyTitle: 'GitHub Deposu İçin Hazır Yapı',
+      githubReadyTitle: 'Yeniden Üretilebilir Açık İndeks',
       githubReadyDesc:
-        'Kaynak kodun tamamı, LICENSE dosyası ve tarayıcı eklentisi boilerplate klasörü doğrudan GitHub deponuza gönderilmeye hazırdır.',
+        'Veri seti çekme, gemini-embedding-2 vektör oluşturma ve çapraz doğrulama betiği (scripts/build-style-rag.ts) depoda yer alır.',
     },
   },
   en: {
@@ -291,9 +324,9 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       exportBtn: 'Export',
     },
     hero: {
-      headline: 'Authentic human prose, free from synthetic AI signatures',
+      headline: 'A Style-RAG editing studio grounded in real human & AI corpora',
       subhead:
-        'Eliminates formulaic discourse connectors, repetitive Turkish "-maktadır" endings, and flat sentence cadence—rebuilding drafts with genuine scholarly voice.',
+        'Trained on 2,260 real Turkish and English passages, our hybrid RAG engine compares your draft against nearest human and AI exemplars, distills it into raw notes, and drafts fresh prose.',
     },
     toolbar: {
       outputLang: 'Language',
@@ -310,8 +343,8 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       depth: 'Depth',
       depths: {
         light: 'Light Polish',
-        balanced: 'Balanced',
-        deep: 'Deep Reconstruction',
+        balanced: 'RAG Balanced',
+        deep: 'RAG Deep',
       },
       preserveCitations: 'Preserve citations & terms',
       presets: 'Sample presets',
@@ -319,7 +352,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       presetTrLit: 'Turkish Literature Review',
       presetEnEssay: 'English Research Excerpt',
       humanizeCta: 'Humanize',
-      humanizing: 'Reconstructing...',
+      humanizing: 'Rebuilding via RAG...',
     },
     editor: {
       docTitlePlaceholder: 'Document title (optional)...',
@@ -329,12 +362,13 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       clearText: 'Clear',
       pastePlaceholder:
         'Paste AI-generated text here or upload a .pdf / .docx manuscript above...',
-      outputEmptyTitle: 'Your humanized text will appear here',
+      outputEmptyTitle: 'Your RAG-rebuilt text will appear here',
       outputEmptyDesc:
-        'Enter text or drop a PDF/Word file on the left, then select Humanize to run stylometric reconstruction.',
+        'Enter text or drop a PDF/Word file on the left, then select Humanize to run hybrid Style-RAG reconstruction.',
       viewClean: 'Clean Text',
       viewDiff: 'Inline Diff',
       viewAudit: 'Pattern Audit',
+      viewRag: 'RAG Retrieval',
       copyOutput: 'Copy',
       copied: 'Copied',
       rerollParagraph: 'Rewrite Paragraph',
@@ -342,21 +376,38 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       dropHint: 'Drop a PDF, DOCX, TXT, or MD document here',
       parsingFile: 'Extracting document text...',
       editDirectlyHint: 'You can edit the output text directly before exporting.',
+      voiceToggle: 'Match Your Own Writing Voice',
+      voiceActive: 'Personal sample active',
+      voicePlaceholder:
+        'Paste 1–3 paragraphs you actually wrote (at least 25 words). The RAG engine injects this as your primary human exemplar (saved only in your browser)...',
+      voiceHint: 'Used strictly for rhythm and syntax—no facts or topics are copied from your sample.',
+      voiceClear: 'Clear Sample',
+      voiceTooShort: 'Enter at least 25 words and 120 characters to activate voice matching.',
     },
     metrics: {
-      aiSignal: 'Estimated AI Signal',
-      burstiness: 'Burstiness (σ)',
-      copulaDensity: '"-maktadır / -dır" Ratio',
-      lexicalRichness: 'Lexical Diversity',
-      patternHits: 'AI Patterns Flagged',
+      aiSignal: 'RAG Hybrid AI Score',
+      burstiness: 'Rhythm Variance (CV)',
+      copulaDensity: 'Structure / Endings',
+      lexicalRichness: 'Rebuild & Vocabulary',
+      patternHits: 'Patterns Flagged',
       before: 'Before',
       after: 'After',
-      lowRiskLabel: 'Natural Human Cadence (<10% Target)',
-      moderateRiskLabel: 'Moderate Synthetic Traces',
-      highRiskLabel: 'High AI Pattern Density',
-      editorialNotesTitle: 'Key Editorial Transformations',
+      lowRiskLabel: 'Closer to human corpus (open-corpus estimate)',
+      moderateRiskLabel: 'Mixed / borderline profile',
+      highRiskLabel: 'Closer to AI corpus',
+      disclaimer:
+        'Note: Scores are calibrated stylometric estimates from our 2,260-document open corpus and gemini-embedding-2 k-NN index—not a live GPTZero or Turnitin guarantee. Add a personal writing sample and review critical drafts by hand.',
+      editorialNotesTitle: 'Key RAG & Stylometric Changes',
       detectedStructuresTitle: 'Detected AI Writing Structures',
-      noStructuresLeft: 'No formulaic AI structures remain in the rewritten output.',
+      noStructuresLeft: 'No high-signal formulaic AI structures remain in the rewritten output.',
+      corpusCompareTitle: 'Comparison vs. Open-Corpus Means',
+      ragTitle: 'RAG Reference Passages Used',
+      ragHumanRefs: 'Retrieved Real Human Exemplars (Cadence & Syntax)',
+      ragAiRefs: 'Nearest AI Anti-Patterns Avoided',
+      ragRulesTitle: 'Corpus-Gap Rules Triggered',
+      ragIsolationNote:
+        'Retrieved snippets serve strictly as cadence, connector, and punctuation references—zero facts, entities, or topics are copied into your output.',
+      ragEmpty: 'Run Humanize first to inspect the retrieved Style-RAG passages and neighbor shift.',
     },
     documentsView: {
       title: 'Document Workspace & History',
@@ -415,15 +466,15 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       copyCode: 'Copy Code',
     },
     openSourceView: {
-      title: 'Open-Source Architecture & MIT License',
+      title: 'Style-RAG Knowledge Base, Architecture & MIT License',
       subtitle:
-        'Kalem Studio is freely accessible to everyone and licensed under the permissive MIT License for GitHub hosting.',
-      principlesTitle: 'How the <10% AI Detection Principle Works',
-      turkishRulesTitle: 'Turkish AI Patterns Targeted & Replaced',
+        'Kalem Studio is a transparent, open-source hybrid Style-RAG engine calibrated on 2,260 real Turkish and English passages.',
+      principlesTitle: 'How the Dual-Space Style-RAG Works',
+      turkishRulesTitle: 'Empirical Differences Learned from the Corpora',
       licenseTitle: 'MIT License',
-      githubReadyTitle: 'Ready for Your GitHub Repository',
+      githubReadyTitle: 'Reproducible Open Index',
       githubReadyDesc:
-        'Complete source code, MIT LICENSE, and the Manifest V3 browser extension folder are structured for immediate GitHub publishing.',
+        'The full dataset fetcher, gemini-embedding-2 indexer, and cross-validation script (scripts/build-style-rag.ts) ship in the repository.',
     },
   },
 };

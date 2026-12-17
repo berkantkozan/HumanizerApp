@@ -1,7 +1,8 @@
-import { BookOpen, Check, Code2, Globe, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
-import { getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
+import { Check, Code2, Database, Globe, Layers, Search } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { apiUrl, getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
 import type { Translations } from '../lib/i18n';
+import { CORPUS_META, CORPUS_SOURCES, EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
 import type { AppLanguage } from '../shared/types';
 
 interface OpenSourceViewProps {
@@ -9,50 +10,19 @@ interface OpenSourceViewProps {
   t: Translations;
 }
 
-const TURKISH_COMPARISON_EXAMPLES = [
-  {
-    categoryTr: '01. Basmakalıp Bağlaç Zincirleri',
-    categoryEn: '01. Formulaic Transition Connectors',
-    aiExample: '"Sonuç olarak, ... Bununla birlikte, ... Öte yandan, ... Bu bağlamda..."',
-    humanExample:
-      '"Gelinen noktada...", "Ne var ki...", "Kaldı ki...", "Anılan yaklaşım çerçevesinde..."',
-    whyTr:
-      'LLM’ler her paragraf başına aynı simetrik bağlaçları yerleştirir. Akademik Türkçe ise önceki cümledeki kavrama gönderme yaparak bağ kurar.',
-    whyEn:
-      'LLMs repeatedly open paragraphs with identical balanced connectors. Authentic Turkish academic writing links back to the preceding concept.',
-  },
-  {
-    categoryTr: '02. Tekdüze "-maktadır / -mektedir" Kapanışı',
-    categoryEn: '02. Repetitive "-maktadır / -mektedir" Endings',
-    aiExample: '"...rol oynamaktadır. ...önem taşımaktadır. ...gözlemlenmektedir. ...gerekmektedir."',
-    humanExample:
-      '"...belirleyici olur.", "...ortaya koyar.", "...dikkat çeker.", "...görülmüştür."',
-    whyTr:
-      'Arka arkaya 4-5 cümlenin bildirme ekiyle bitmesi Turnitin ve GPTZero benzeri Türkçe dedektörlerde en güçlü yapaylık sinyalidir.',
-    whyEn:
-      'Ending consecutive sentences with "-maktadır/-mektedir" produces flat morphology that detectors flag immediately.',
-  },
-  {
-    categoryTr: '03. İngilizce Çeviri Kokan Kalıplar',
-    categoryEn: '03. English-Calqued Passive & Adverbials',
-    aiExample: '"...tarafından etkili bir şekilde derinlemesine incelenmektedir."',
-    humanExample: '"...araştırmacılarca ayrıntılı biçimde ele alınır."',
-    whyTr:
-      '"-bir şekilde" zarf kalabalığı ve "tarafından ... edilmektedir" yapıları İngilizce sözdiziminin mekanik kopyasıdır.',
-    whyEn:
-      'Literal translations of English "-ly" adverbs and "is being X by" passives flatten idiomatic Turkish syntax.',
-  },
-  {
-    categoryTr: '04. Cümle Uzunluğu Tekdüzeliği (Burstiness)',
-    categoryEn: '04. Uniform Sentence Cadence (Burstiness)',
-    aiExample: '18 kelimelik cümle → 19 kelimelik cümle → 17 kelimelik cümle',
-    humanExample: '7 kelimelik net tespit → 28 kelimelik çözümleyici tümce → 12 kelimelik örnek',
-    whyTr:
-      'İnsan yazarlar kısa, kesin hükümlerle uzun analitik açıklamaları doğal olarak harmanlar (yüksek standart sapma σ ≥ 6.0).',
-    whyEn:
-      'Human writers naturally alternate crisp, short assertions with longer analytical sentences (high standard deviation σ ≥ 6.0).',
-  },
-];
+interface CorpusEntryPreview {
+  id: string;
+  lang: 'tr' | 'en';
+  label: 'human' | 'ai';
+  register: string;
+  dataset: string;
+  model: string;
+  snippet: string;
+  traits: string[];
+  hasEmbedding: boolean;
+  avgSentenceLength: number;
+  sentenceLengthCV: number;
+}
 
 const MIT_LICENSE_TEXT = `MIT License
 
@@ -81,6 +51,51 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
   const [savedFlag, setSavedFlag] = useState(false);
   const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
 
+  const [benchLang, setBenchLang] = useState<'tr' | 'en'>(appLang);
+  const [explorerLabel, setExplorerLabel] = useState<'all' | 'human' | 'ai'>('all');
+  const [explorerQuery, setExplorerQuery] = useState('');
+  const [explorerItems, setExplorerItems] = useState<CorpusEntryPreview[]>([]);
+  const [explorerTotal, setExplorerTotal] = useState<number>(0);
+  const [explorerLoading, setExplorerLoading] = useState(false);
+  const [explorerOffline, setExplorerOffline] = useState(false);
+
+  const profile = EMPIRICAL_PROFILES[benchLang];
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setExplorerLoading(true);
+      setExplorerOffline(false);
+      try {
+        const qs = new URLSearchParams({
+          lang: benchLang,
+          label: explorerLabel,
+          q: explorerQuery.trim(),
+          limit: '6',
+        });
+        const res = await fetch(apiUrl(`/api/rag/corpus?${qs.toString()}`));
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) throw new Error('offline');
+        const data = (await res.json()) as { total: number; items: CorpusEntryPreview[] };
+        if (!cancelled) {
+          setExplorerItems(data.items || []);
+          setExplorerTotal(data.total || 0);
+        }
+      } catch {
+        if (!cancelled) {
+          setExplorerOffline(true);
+          setExplorerItems([]);
+        }
+      } finally {
+        if (!cancelled) setExplorerLoading(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [benchLang, explorerLabel, explorerQuery]);
+
   const handleSaveBackend = (e: React.FormEvent) => {
     e.preventDefault();
     setStoredApiBaseUrl(backendUrl);
@@ -103,6 +118,149 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
     }
   };
 
+  const comparisonRows =
+    benchLang === 'tr'
+      ? [
+          {
+            labelTr: 'Ortalama Cümle Uzunluğu (kelime)',
+            labelEn: 'Avg. Sentence Length (words)',
+            h: profile.humanMeans.avgSentenceLength,
+            hAcad: profile.academicHumanMeans.avgSentenceLength,
+            a: profile.modernAiMeans.avgSentenceLength,
+          },
+          {
+            labelTr: 'Cümle Ritim Varyasyonu (CV = σ / ort.)',
+            labelEn: 'Rhythm Variance (CV = σ / mean)',
+            h: profile.humanMeans.sentenceLengthCV,
+            hAcad: profile.academicHumanMeans.sentenceLengthCV,
+            a: profile.modernAiMeans.sentenceLengthCV,
+          },
+          {
+            labelTr: 'Uzun Cümle Oranı (20+ kelime, %)',
+            labelEn: 'Long Sentences (20+ words, %)',
+            h: `${profile.humanMeans.longSentencePct}%`,
+            hAcad: `${profile.academicHumanMeans.longSentencePct}%`,
+            a: `${profile.modernAiMeans.longSentencePct}%`,
+          },
+          {
+            labelTr: 'Virgül Yoğunluğu (/ 100 kelime)',
+            labelEn: 'Comma Density (/ 100 words)',
+            h: profile.humanMeans.commaPer100,
+            hAcad: profile.academicHumanMeans.commaPer100,
+            a: profile.modernAiMeans.commaPer100,
+          },
+          {
+            labelTr: 'Parantez Kullanımı (/ 100 kelime)',
+            labelEn: 'Parentheticals (/ 100 words)',
+            h: profile.humanMeans.parenPer100,
+            hAcad: profile.academicHumanMeans.parenPer100,
+            a: profile.modernAiMeans.parenPer100,
+          },
+          {
+            labelTr: 'Tire & İki Nokta (/ 100 kelime)',
+            labelEn: 'Dashes & Colons (/ 100 words)',
+            h: (profile.humanMeans.dashPer100 + profile.humanMeans.semiColonColonPer100).toFixed(2),
+            hAcad: (
+              profile.academicHumanMeans.dashPer100 +
+              profile.academicHumanMeans.semiColonColonPer100
+            ).toFixed(2),
+            a: (profile.modernAiMeans.dashPer100 + profile.modernAiMeans.semiColonColonPer100).toFixed(2),
+          },
+          {
+            labelTr: 'Yapısal YZ Kalıbı (/ 100 kelime)',
+            labelEn: 'Structural AI Tells (/ 100 words)',
+            h: profile.humanMeans.structuralTellPer100,
+            hAcad: profile.academicHumanMeans.structuralTellPer100,
+            a: profile.modernAiMeans.structuralTellPer100,
+          },
+          {
+            labelTr: 'YZ Sözlüğü (/ 100 kelime)',
+            labelEn: 'AI Excess Lexicon (/ 100 words)',
+            h: profile.humanMeans.aiLexiconPer100,
+            hAcad: profile.academicHumanMeans.aiLexiconPer100,
+            a: profile.modernAiMeans.aiLexiconPer100,
+          },
+          {
+            labelTr: 'Doğal İnsan Bağları (/ 100 kelime)',
+            labelEn: 'Human Discourse Anchors (/ 100 words)',
+            h: profile.humanMeans.humanAnchorPer100,
+            hAcad: profile.academicHumanMeans.humanAnchorPer100,
+            a: profile.modernAiMeans.humanAnchorPer100,
+          },
+        ]
+      : [
+          {
+            labelTr: 'Cümle Ritim Sapması (σ)',
+            labelEn: 'Sentence Length Std. Dev. (σ)',
+            h: profile.humanMeans.sentenceLengthStdDev,
+            hAcad: profile.academicHumanMeans.sentenceLengthStdDev,
+            a: profile.modernAiMeans.sentenceLengthStdDev,
+          },
+          {
+            labelTr: 'Cümle Ritim Varyasyonu (CV)',
+            labelEn: 'Rhythm Variance (CV = σ / mean)',
+            h: profile.humanMeans.sentenceLengthCV,
+            hAcad: profile.academicHumanMeans.sentenceLengthCV,
+            a: profile.modernAiMeans.sentenceLengthCV,
+          },
+          {
+            labelTr: 'Kısa Cümle Oranı (≤10 kelime, %)',
+            labelEn: 'Short Sentences (≤10 words, %)',
+            h: `${profile.humanMeans.shortSentencePct}%`,
+            hAcad: `${profile.academicHumanMeans.shortSentencePct}%`,
+            a: `${profile.modernAiMeans.shortSentencePct}%`,
+          },
+          {
+            labelTr: 'Uzun Sözcük Oranı (8+ harf, %)',
+            labelEn: 'Long Words (8+ chars, %)',
+            h: `${profile.humanMeans.longWordPct}%`,
+            hAcad: `${profile.academicHumanMeans.longWordPct}%`,
+            a: `${profile.modernAiMeans.longWordPct}%`,
+          },
+          {
+            labelTr: 'MATTR-40 Sözcük Çeşitliliği (%)',
+            labelEn: 'MATTR-40 Lexical Diversity (%)',
+            h: `${profile.humanMeans.mattr40}%`,
+            hAcad: `${profile.academicHumanMeans.mattr40}%`,
+            a: `${profile.modernAiMeans.mattr40}%`,
+          },
+          {
+            labelTr: 'Parantez Kullanımı (/ 100 kelime)',
+            labelEn: 'Parentheticals (/ 100 words)',
+            h: profile.humanMeans.parenPer100,
+            hAcad: profile.academicHumanMeans.parenPer100,
+            a: profile.modernAiMeans.parenPer100,
+          },
+          {
+            labelTr: 'Benzersiz Cümle Açılışı (%)',
+            labelEn: 'Unique Sentence Openers (%)',
+            h: `${profile.humanMeans.uniqueOpenerPct}%`,
+            hAcad: `${profile.academicHumanMeans.uniqueOpenerPct}%`,
+            a: `${profile.modernAiMeans.uniqueOpenerPct}%`,
+          },
+          {
+            labelTr: 'Yapısal YZ Kalıbı (/ 100 kelime)',
+            labelEn: 'Structural AI Tells (/ 100 words)',
+            h: profile.humanMeans.structuralTellPer100,
+            hAcad: profile.academicHumanMeans.structuralTellPer100,
+            a: profile.modernAiMeans.structuralTellPer100,
+          },
+          {
+            labelTr: 'YZ Sözlüğü (/ 100 kelime)',
+            labelEn: 'AI Excess Lexicon (/ 100 words)',
+            h: profile.humanMeans.aiLexiconPer100,
+            hAcad: profile.academicHumanMeans.aiLexiconPer100,
+            a: profile.modernAiMeans.aiLexiconPer100,
+          },
+          {
+            labelTr: 'Doğal İnsan Bağları (/ 100 kelime)',
+            labelEn: 'Human Discourse Anchors (/ 100 words)',
+            h: profile.humanMeans.humanAnchorPer100,
+            hAcad: profile.academicHumanMeans.humanAnchorPer100,
+            a: profile.modernAiMeans.humanAnchorPer100,
+          },
+        ];
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="border-b border-[#E4E4DF] pb-6 dark:border-[#27272A]">
@@ -117,28 +275,28 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
       {/* Core Architectural Pillars */}
       <section className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
         <div className="rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] p-6 dark:border-[#27272A] dark:bg-[#151518]">
-          <ShieldCheck className="h-5 w-5 text-[#1D4ED8] dark:text-[#3B82F6]" aria-hidden="true" />
+          <Database className="h-5 w-5 text-[#1D4ED8] dark:text-[#3B82F6]" aria-hidden="true" />
           <h2 className="mt-3 font-display text-lg font-semibold text-[#18181B] dark:text-[#F4F4F0]">
             {t.openSourceView.principlesTitle}
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
             {appLang === 'tr'
-              ? 'İki aşamalı denetim motoru önce kaynak metindeki yapay örüntüleri deterministik olarak işaretler, ardından yeniden yazılan çıktıyı yeniden ölçerek sinyal %10 üstündeyse otomatik ikinci iyileştirme uygular.'
-              : 'The two-pass forensic pipeline audits synthetic signatures deterministically before rewriting, then re-scores the output and runs a verification pass if synthetic signals remain above 10%.'}
+              ? `Her taslak hem 256 boyutlu ${CORPUS_META.embeddingModel} vektörü hem de 20 boyutlu üslup vektörüyle taranır. ${CORPUS_META.totalIndexed} indeksli pasaj içinden en yakın yapay zekâ anti-örnekleri ve aynı türdeki gerçek insan referansları çekilir.`
+              : `Every draft is queried in dual vector space: 256-dim ${CORPUS_META.embeddingModel} embeddings plus 20-dim importance-weighted stylometry. The index retrieves nearest AI anti-patterns to avoid and authentic same-register human exemplars to guide cadence.`}
           </p>
         </div>
 
         <div className="rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] p-6 dark:border-[#27272A] dark:bg-[#151518]">
-          <BookOpen className="h-5 w-5 text-[#1D4ED8] dark:text-[#3B82F6]" aria-hidden="true" />
+          <Layers className="h-5 w-5 text-[#1D4ED8] dark:text-[#3B82F6]" aria-hidden="true" />
           <h2 className="mt-3 font-display text-lg font-semibold text-[#18181B] dark:text-[#F4F4F0]">
             {appLang === 'tr'
-              ? 'DergiPark & YÖK Akademik Ölçütü'
-              : 'Turkish Academic Register Fidelity'}
+              ? 'Anlamsal Ayrıştırma ve Yeniden Yazım'
+              : 'Semantic De-Anchoring Pipeline'}
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
             {appLang === 'tr'
-              ? 'Metin içi atıflar, sayısal bulgular, tarihler ve alan terimleri bozulmadan korunur; yalnızca çeviri kokan sentaks ve tekrarlayan ek zincirleri dönüştürülür.'
-              : 'In-text citations, statistics, and domain terms remain untouched while calqued syntax and repetitive predicative suffixes are rebuilt into idiomatic Turkish.'}
+              ? 'Dengeli ve Derin modlarda kaynak metin önce üslupsuz olgusal notlara indirgenir; ardından model orijinal YZ cümle iskeletini görmeden, yalnızca bu notlar ve getirilen RAG insan örnekleriyle düz metin (JSON kısıtsız) üretir.'
+              : 'In Balanced and Deep modes, drafts are distilled into terse unstyled factual notes first. The model then writes fresh plain prose (without JSON grammar constraints) from those notes plus retrieved human exemplars—with a citation & entity-leak guard.'}
           </p>
         </div>
 
@@ -153,33 +311,329 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
         </div>
       </section>
 
-      {/* Turkish Linguistic Rules Showcase */}
-      <section className="mt-10">
-        <h2 className="font-display text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-          {t.openSourceView.turkishRulesTitle}
-        </h2>
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-          {TURKISH_COMPARISON_EXAMPLES.map((item) => (
-            <div
-              key={item.categoryTr}
-              className="rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] p-5 dark:border-[#27272A] dark:bg-[#151518]"
+      {/* Empirical Benchmarks & Model Evaluation */}
+      <section className="mt-10 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] overflow-hidden dark:border-[#27272A] dark:bg-[#151518]">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E4E4DF] p-6 dark:border-[#27272A]">
+          <div>
+            <h2 className="font-display text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {t.openSourceView.turkishRulesTitle}
+            </h2>
+            <p className="mt-1 text-xs font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+              {CORPUS_META.totalAnalyzed} {appLang === 'tr' ? 'analiz edilen belge' : 'documents analyzed'} ·{' '}
+              {CORPUS_META.totalIndexed} {appLang === 'tr' ? 'RAG vektör pasajı' : 'indexed RAG passages'} ·{' '}
+              {CORPUS_META.embeddingModel} ({CORPUS_META.embeddingDim}-dim Int8) · {CORPUS_META.generatedAt}
+            </p>
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-0.5 dark:border-[#27272A] dark:bg-[#0D0D0F]">
+            <button
+              type="button"
+              onClick={() => setBenchLang('tr')}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                benchLang === 'tr'
+                  ? 'bg-white text-[#18181B] shadow-xs dark:bg-[#27272A] dark:text-[#F4F4F0]'
+                  : 'text-[#6B6B68] hover:text-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#F4F4F0]'
+              }`}
             >
-              <h3 className="text-sm font-semibold text-[#18181B] dark:text-[#F4F4F0]">
-                {appLang === 'tr' ? item.categoryTr : item.categoryEn}
-              </h3>
-              <p className="mt-2.5 text-xs text-[#991B1B] dark:text-[#FCA5A5]">
-                {appLang === 'tr' ? 'YZ Kalıbı: ' : 'AI Pattern: '}
-                <span className="font-mono-tabular">{item.aiExample}</span>
-              </p>
-              <p className="mt-1 text-xs font-medium text-[#15803D] dark:text-[#86EFAC]">
-                {appLang === 'tr' ? 'Akademik Türkçe: ' : 'Authentic Prose: '}
-                <span className="font-mono-tabular">{item.humanExample}</span>
-              </p>
-              <p className="mt-2.5 text-xs leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
-                {appLang === 'tr' ? item.whyTr : item.whyEn}
-              </p>
+              {appLang === 'tr' ? 'Türkçe (1.340)' : 'Turkish (1,340)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBenchLang('en')}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                benchLang === 'en'
+                  ? 'bg-white text-[#18181B] shadow-xs dark:bg-[#27272A] dark:text-[#F4F4F0]'
+                  : 'text-[#6B6B68] hover:text-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#F4F4F0]'
+              }`}
+            >
+              {appLang === 'tr' ? 'İngilizce (920)' : 'English (920)'}
+            </button>
+          </div>
+        </div>
+
+        {/* Cross-Validation Metric Strip */}
+        <div className="grid grid-cols-1 divide-y divide-[#E4E4DF] border-b border-[#E4E4DF] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#27272A] dark:border-[#27272A]">
+          <div className="p-5">
+            <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr' ? 'İnsan / YZ Analiz Edilen' : 'Human / AI Analyzed'}
+            </p>
+            <p className="mt-1.5 font-mono-tabular text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {profile.humanAnalyzed} / {profile.aiAnalyzed}
+            </p>
+            <p className="mt-0.5 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr' ? 'İndeksli' : 'Indexed'}: {profile.indexedHuman} H · {profile.indexedAi} AI
+            </p>
+          </div>
+          <div className="p-5">
+            <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {benchLang === 'tr'
+                ? appLang === 'tr'
+                  ? 'Lojistik CV (vs. GPT-4/4o)'
+                  : 'Logistic 5-Fold (vs. GPT-4/4o)'
+                : appLang === 'tr'
+                  ? 'Lojistik 5-Kat CV Doğruluğu'
+                  : 'Logistic 5-Fold Accuracy'}
+            </p>
+            <p className="mt-1.5 font-mono-tabular text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {benchLang === 'tr' && profile.logisticModernAccuracyPct
+                ? `${profile.logisticModernAccuracyPct}%`
+                : `${profile.logisticAccuracyPct}%`}
+            </p>
+            <p className="mt-0.5 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              ROC-AUC{' '}
+              {benchLang === 'tr' && profile.logisticModernAuc
+                ? profile.logisticModernAuc
+                : profile.logisticAuc}
+            </p>
+          </div>
+          <div className="p-5">
+            <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr' ? 'Embedding k-NN (LOO)' : 'Embedding k-NN (LOO)'}
+            </p>
+            <p className="mt-1.5 font-mono-tabular text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {profile.embeddingKnnAccuracyPct > 0 ? `${profile.embeddingKnnAccuracyPct}%` : '—'}
+            </p>
+            <p className="mt-0.5 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {profile.embeddingKnnAuc > 0 ? `ROC-AUC ${profile.embeddingKnnAuc}` : 'gemini-embedding-2'}
+            </p>
+          </div>
+          <div className="p-5">
+            <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr' ? 'Hibrit RAG (LOO, k=15)' : 'Hybrid RAG (LOO, k=15)'}
+            </p>
+            <p className="mt-1.5 font-mono-tabular text-xl font-semibold text-[#15803D] dark:text-[#4ADE80]">
+              {profile.hybridRagAccuracyPct > 0 ? `${profile.hybridRagAccuracyPct}%` : '—'}
+            </p>
+            <p className="mt-0.5 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {profile.hybridRagAuc > 0 ? `ROC-AUC ${profile.hybridRagAuc}` : '55% k-NN + 45% logistic'}
+            </p>
+          </div>
+        </div>
+
+        {/* Human vs AI Averages Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#E4E4DF] bg-[#F8F8F6] text-[#6B6B68] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#A1A1AA]">
+              <tr>
+                <th className="px-6 py-3 font-medium">{appLang === 'tr' ? 'Ölçülen Özellik' : 'Measured Feature'}</th>
+                <th className="px-4 py-3 font-medium font-mono-tabular">
+                  {appLang === 'tr' ? 'İnsan (Genel)' : 'Human (All)'}
+                </th>
+                <th className="px-4 py-3 font-medium font-mono-tabular">
+                  {appLang === 'tr' ? 'İnsan (Akademik)' : 'Human (Academic)'}
+                </th>
+                <th className="px-6 py-3 font-medium font-mono-tabular">
+                  {benchLang === 'tr'
+                    ? 'GPT-4 / GPT-4o'
+                    : appLang === 'tr'
+                      ? 'YZ (Özetler)'
+                      : 'AI (Abstracts)'}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E4E4DF] dark:divide-[#27272A]">
+              {comparisonRows.map((r) => (
+                <tr key={r.labelEn}>
+                  <td className="px-6 py-2.5 text-[#18181B] dark:text-[#F4F4F0]">
+                    {appLang === 'tr' ? r.labelTr : r.labelEn}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular font-medium text-[#15803D] dark:text-[#4ADE80]">
+                    {r.h}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">
+                    {r.hAcad}
+                  </td>
+                  <td className="px-6 py-2.5 font-mono-tabular font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
+                    {r.a}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Monroe et al. Log-Odds Markers */}
+        <div className="grid grid-cols-1 divide-y divide-[#E4E4DF] border-t border-[#E4E4DF] md:grid-cols-2 md:divide-x md:divide-y-0 dark:divide-[#27272A] dark:border-[#27272A]">
+          <div className="p-6">
+            <h3 className="text-xs font-semibold text-[#B91C1C] dark:text-[#F87171]">
+              {appLang === 'tr'
+                ? 'YZ Korpusunda Öne Çıkan İfadeler (Log-Odds z)'
+                : 'Empirically Over-Indexed in AI Corpus (Log-Odds z)'}
+            </h3>
+            <p className="mt-2 font-mono-tabular text-xs leading-relaxed text-[#52525B] dark:text-[#D4D4D8]">
+              {profile.aiMarkers.map((m) => `${m.term} (+${m.zScore})`).join(' · ')}
+            </p>
+          </div>
+          <div className="p-6">
+            <h3 className="text-xs font-semibold text-[#15803D] dark:text-[#4ADE80]">
+              {appLang === 'tr'
+                ? 'İnsan Korpusunda Öne Çıkan İfadeler (Log-Odds z)'
+                : 'Empirically Over-Indexed in Human Corpus (Log-Odds z)'}
+            </h3>
+            <p className="mt-2 font-mono-tabular text-xs leading-relaxed text-[#52525B] dark:text-[#D4D4D8]">
+              {profile.humanMarkers.map((m) => `${m.term} (${m.zScore})`).join(' · ')}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Live RAG Corpus Explorer */}
+      <section className="mt-10 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] p-6 dark:border-[#27272A] dark:bg-[#151518]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {appLang === 'tr' ? 'Canlı RAG İndeks Gezgini' : 'Live RAG Corpus Explorer'}
+            </h2>
+            <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'Modelin yeniden yazım sırasında referans aldığı gerçek insan ve yapay zekâ pasajlarını inceleyin.'
+                : 'Inspect the actual labeled human and AI passages stored inside the Style-RAG index.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-0.5 dark:border-[#27272A] dark:bg-[#0D0D0F]">
+              {(['all', 'human', 'ai'] as const).map((lbl) => (
+                <button
+                  key={lbl}
+                  type="button"
+                  onClick={() => setExplorerLabel(lbl)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                    explorerLabel === lbl
+                      ? 'bg-white text-[#18181B] shadow-xs dark:bg-[#27272A] dark:text-[#F4F4F0]'
+                      : 'text-[#6B6B68] dark:text-[#A1A1AA]'
+                  }`}
+                >
+                  {lbl === 'all'
+                    ? appLang === 'tr'
+                      ? 'Tümü'
+                      : 'All'
+                    : lbl === 'human'
+                      ? appLang === 'tr'
+                        ? 'İnsan'
+                        : 'Human'
+                      : 'AI'}
+                </button>
+              ))}
             </div>
-          ))}
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1AA]" />
+              <input
+                type="text"
+                value={explorerQuery}
+                onChange={(e) => setExplorerQuery(e.target.value)}
+                placeholder={appLang === 'tr' ? 'Kelime veya model ara...' : 'Filter term or model...'}
+                className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] py-1.5 pr-3 pl-8 text-xs text-[#18181B] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0]"
+              />
+            </div>
+          </div>
+        </div>
+
+        {explorerOffline ? (
+          <p className="mt-4 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+            {appLang === 'tr'
+              ? 'Canlı RAG indeksine erişmek için aşağıdan çalışan sunucu adresini bağlayın.'
+              : 'Connect your live backend server URL below to browse the indexed RAG passages.'}
+          </p>
+        ) : explorerLoading ? (
+          <p className="mt-4 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+            {appLang === 'tr' ? 'Yükleniyor...' : 'Loading...'}
+          </p>
+        ) : (
+          <>
+            <p className="mt-3 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              {explorerTotal} {appLang === 'tr' ? 'eşleşen pasaj' : 'matching entries'} ({benchLang.toUpperCase()})
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+              {explorerItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3.5 text-xs dark:border-[#27272A] dark:bg-[#0D0D0F]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`font-semibold ${
+                        item.label === 'human'
+                          ? 'text-[#15803D] dark:text-[#4ADE80]'
+                          : 'text-[#B91C1C] dark:text-[#F87171]'
+                      }`}
+                    >
+                      {item.label === 'human'
+                        ? appLang === 'tr'
+                          ? 'İNSAN'
+                          : 'HUMAN'
+                        : `AI · ${item.model}`}
+                    </span>
+                    <span className="font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                      {item.register} · {item.avgSentenceLength} w/s · CV {item.sentenceLengthCV}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 leading-relaxed text-[#3F3F46] dark:text-[#D4D4D8]">
+                    {item.snippet.slice(0, 260)}
+                    {item.snippet.length > 260 ? '…' : ''}
+                  </p>
+                  <p className="mt-1.5 font-mono-tabular text-[11px] text-[#6B6B68] dark:text-[#A1A1AA]">
+                    {item.dataset} · {item.traits.join(' · ')}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Cited Open Datasets Table */}
+      <section className="mt-10 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]">
+        <div className="border-b border-[#E4E4DF] px-6 py-4 dark:border-[#27272A]">
+          <h2 className="font-display text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+            {appLang === 'tr' ? 'Kullanılan Açık Veri Setleri' : 'Source Datasets & Attribution'}
+          </h2>
+          <pre className="mt-2.5 overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-3 py-2 font-mono-tabular text-xs text-[#52525B] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#D4D4D8]">
+            <code>{`${CORPUS_META.buildScript}   # fetches datasets & builds server/data/style-rag-index.json`}</code>
+          </pre>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#E4E4DF] bg-[#F8F8F6] text-[#6B6B68] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#A1A1AA]">
+              <tr>
+                <th className="px-6 py-2.5 font-medium">Dataset</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Dil' : 'Lang'}</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Tür' : 'Role'}</th>
+                <th className="px-3 py-2.5 font-medium font-mono-tabular">H / AI</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Lisans' : 'License'}</th>
+                <th className="px-6 py-2.5 font-medium">{appLang === 'tr' ? 'Açıklama' : 'Notes'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E4E4DF] dark:divide-[#27272A]">
+              {CORPUS_SOURCES.map((src) => (
+                <tr key={`${src.id}-${src.language}`}>
+                  <td className="px-6 py-2.5 font-mono-tabular font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:text-[#1D4ED8] hover:underline dark:hover:text-[#93C5FD]"
+                    >
+                      {src.id}
+                    </a>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular uppercase text-[#52525B] dark:text-[#D4D4D8]">
+                    {src.language}
+                  </td>
+                  <td className="px-3 py-2.5 text-[#52525B] dark:text-[#D4D4D8]">{src.role}</td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#18181B] dark:text-[#F4F4F0]">
+                    {src.humanCount} / {src.aiCount}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">
+                    {src.license}
+                  </td>
+                  <td className="px-6 py-2.5 text-[#52525B] dark:text-[#A1A1AA]">
+                    {appLang === 'tr' ? src.noteTr : src.noteEn}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -195,8 +649,8 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
               {appLang === 'tr'
-                ? 'Arayüzü doğrudan gh-pages dalında statik olarak yayınlayabilirsiniz. Statik sayfadan yapay zekâ motoruna ve PDF/DOCX dönüştürücüye bağlanmak için çalışan Express/Cloud Run sunucu adresinizi aşağıya girebilirsiniz.'
-                : 'Deploy the frontend directly to your gh-pages branch via npm run deploy or the included GitHub Actions workflow. When running on github.io, enter your live backend server URL below to route AI humanization and document exports.'}
+                ? 'Arayüzü doğrudan gh-pages dalında statik olarak yayınlayabilirsiniz. Statik sayfadan Style-RAG motoruna ve PDF/DOCX dönüştürücüye bağlanmak için çalışan sunucu adresinizi aşağıya girebilirsiniz.'
+                : 'Deploy the frontend to your gh-pages branch via npm run deploy or the included GitHub Actions workflow. When running on github.io, enter your live backend server URL below to route Style-RAG humanization and document exports.'}
             </p>
 
             <pre className="mt-4 overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3.5 font-mono-tabular text-xs text-[#18181B] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#E4E4E7]">
@@ -211,7 +665,7 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
                   setBackendUrl(e.target.value);
                   setTestStatus('idle');
                 }}
-                placeholder="https://kalem-studio.onrender.com"
+                placeholder="https://humanizerapp-i4hz.onrender.com"
                 aria-label="Backend server URL"
                 className="flex-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-3.5 py-2 text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:focus:border-[#3B82F6]"
               />
