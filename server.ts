@@ -3,9 +3,11 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
+import JSZip from 'jszip';
 import { analyzeStylometry } from './src/shared/stylometry.ts';
-import { humanizeDocument, humanizeParagraph } from './server/humanizer.ts';
+import { humanizeDocument, humanizeParagraph, mergeMetricsWithAudits } from './server/humanizer.ts';
 import { generateDocxBuffer, generatePdfBuffer, parseUploadedDocument } from './server/documents.ts';
+import { detectWithNeuralEngine, getNeuralEngineStatus, isNeuralEngineConfigured } from './server/neuralClient.ts';
 import { getRagIndexStats, queryStyleRag, searchRagCorpus } from './server/ragEngine.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -18,6 +20,20 @@ const upload = multer({
 
 function extractApiErrorMessage(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : 'Unexpected server error';
+  if (msg.includes('HF_SPACE_NOT_CONFIGURED')) {
+    return {
+      status: 400,
+      message:
+        'Open-weight model mode requires a Hugging Face Space URL (HF_SPACE_URL). Follow the free 3-step setup in the Open Source tab, or switch to Hybrid mode.',
+    };
+  }
+  if (msg.includes('HF_SPACE_TEXT_TOO_LONG')) {
+    return {
+      status: 400,
+      message:
+        'Open-weight CPU mode supports up to 12,000 characters per request. Split longer documents or use Hybrid mode.',
+    };
+  }
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('GEMINI_API_KEY')) {
     return {
       status: 500,
@@ -62,8 +78,37 @@ async function startServer() {
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'kalem-studio' });
+  app.get('/api/health', async (req, res) => {
+    const force = req.query.force === '1';
+    const neuralEngine = await getNeuralEngineStatus({ force, timeoutMs: force ? 4500 : 1800 });
+    res.json({ status: 'ok', service: 'kalem-studio', neuralEngine });
+  });
+
+  app.get('/api/hf-space/bundle', async (_req, res) => {
+    try {
+      const allowedFiles = ['Dockerfile', 'requirements.txt', 'app.py', 'README.md'];
+      const baseDir = path.resolve(process.cwd(), 'hf-space');
+      const zip = new JSZip();
+      let added = 0;
+      for (const name of allowedFiles) {
+        const fullPath = path.join(baseDir, name);
+        if (fs.existsSync(fullPath)) {
+          zip.file(name, fs.readFileSync(fullPath));
+          added++;
+        }
+      }
+      if (added === 0) {
+        res.status(404).json({ error: 'Hugging Face Space template files not found.' });
+        return;
+      }
+      const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="kalem-hf-space.zip"');
+      res.send(buf);
+    } catch (err) {
+      const { status, message } = extractApiErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
   });
 
   app.get('/api/rag/stats', (_req, res) => {
@@ -96,15 +141,34 @@ async function startServer() {
       }
       const forcedLang = language === 'tr' || language === 'en' ? language : undefined;
       const result = analyzeStylometry(text, forcedLang);
-      const rag = await queryStyleRag({
-        text,
-        lang: result.metrics.detectedLanguage,
-        register: register || 'academic',
-        includeEmbedding: true,
-      });
+      const lang = result.metrics.detectedLanguage;
+      const [rag, neuralAudit] = await Promise.all([
+        queryStyleRag({
+          text,
+          lang,
+          register: register || 'academic',
+          includeEmbedding: !isNeuralEngineConfigured(),
+        }),
+        detectWithNeuralEngine({
+          text,
+          lang,
+          includeParagraphs: true,
+          timeoutMs: 45_000,
+        }),
+      ]);
+      const mergedMetrics = mergeMetricsWithAudits(
+        result.metrics,
+        result.findings,
+        rag,
+        neuralAudit,
+        lang
+      );
       res.json({
-        ...result,
+        metrics: mergedMetrics,
+        findings: result.findings,
         ragAudit: rag?.audit,
+        neuralAudit: neuralAudit ?? undefined,
+        detectorMode: neuralAudit ? 'neural' : 'heuristic',
       });
     } catch (err) {
       const { status, message } = extractApiErrorMessage(err);
@@ -114,7 +178,7 @@ async function startServer() {
 
   app.post('/api/humanize', async (req, res) => {
     try {
-      const { text, language, register, depth, preserveCitations, userVoiceSample } = req.body;
+      const { text, language, register, depth, engine, preserveCitations, userVoiceSample } = req.body;
       if (!text || typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Please provide text to humanize.' });
         return;
@@ -125,12 +189,14 @@ async function startServer() {
       }
       const safeVoiceSample =
         typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
+      const safeEngine = engine === 'open' ? 'open' : 'hybrid';
 
       const result = await humanizeDocument({
         text,
         language,
         register,
         depth,
+        engine: safeEngine,
         preserveCitations,
         userVoiceSample: safeVoiceSample,
       });
@@ -144,17 +210,19 @@ async function startServer() {
 
   app.post('/api/humanize/paragraph', async (req, res) => {
     try {
-      const { paragraph, language, register, preserveCitations, userVoiceSample } = req.body;
+      const { paragraph, language, register, engine, preserveCitations, userVoiceSample } = req.body;
       if (!paragraph || typeof paragraph !== 'string' || !paragraph.trim()) {
         res.status(400).json({ error: 'Paragraph text is required.' });
         return;
       }
       const safeVoiceSample =
         typeof userVoiceSample === 'string' ? userVoiceSample.trim().slice(0, 6000) : undefined;
+      const safeEngine = engine === 'open' ? 'open' : 'hybrid';
       const result = await humanizeParagraph({
         paragraph,
         language,
         register,
+        engine: safeEngine,
         preserveCitations,
         userVoiceSample: safeVoiceSample,
       });

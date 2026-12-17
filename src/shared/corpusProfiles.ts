@@ -163,8 +163,8 @@ export const EMPIRICAL_PROFILES: Record<'tr' | 'en', LanguageCorpusProfile> = {
     logisticModernAuc: 0.973,
     embeddingKnnAccuracyPct: 88.9,
     embeddingKnnAuc: 0.962,
-    hybridRagAccuracyPct: 87.8,
-    hybridRagAuc: 0.968,
+    hybridRagAccuracyPct: 92.2,
+    hybridRagAuc: 0.987,
     humanMeans: {
       avgSentenceLength: 18.32,
       sentenceLengthStdDev: 7.94,
@@ -315,8 +315,8 @@ export const EMPIRICAL_PROFILES: Record<'tr' | 'en', LanguageCorpusProfile> = {
     logisticAuc: 0.926,
     embeddingKnnAccuracyPct: 88.9,
     embeddingKnnAuc: 0.973,
-    hybridRagAccuracyPct: 90,
-    hybridRagAuc: 0.964,
+    hybridRagAccuracyPct: 93.6,
+    hybridRagAuc: 0.978,
     humanMeans: {
       avgSentenceLength: 23.21,
       sentenceLengthStdDev: 9.74,
@@ -574,9 +574,9 @@ export function getTriggeredStyleRules(
         titleTr: 'İngilizce cümle ritmi çok tekdüze',
         titleEn: 'Flat sentence-length rhythm',
         guidanceTr:
-          'RAID korpusunda insan metinler CV ~0.42 (özetler 0.35), YZ özetleri ise 0.24’tür. En az bir kısa (≤10 kelime) cümle ile uzun (26–36 kelime) çok yan tümceli cümleleri doğal biçimde karıştır.',
+          'RAID korpusunda insan metinler CV ~0.42 (özetler 0.35), YZ özetleri ise 0.24’tür. Birkaç kısa (8–12 kelime) cümleyi tek bir doğal 20–26 kelimelik cümleyle karıştır; asla 3 ayrı yargıyı ", while ..., and ..." ile tek 40+ kelimelik cümlede birleştirme.',
         guidanceEn:
-          'Human prose averages CV ~0.42 (0.35 in abstracts) vs. 0.24 for AI abstracts in RAID. Blend at least one crisp ≤10-word sentence with longer 26–36 word sentences.',
+          'Human prose averages CV ~0.42 vs. 0.24 for AI abstracts in RAID. Mix a couple of crisp 8–12 word sentences with one natural 20–26 word sentence—never glue 3 separate facts into a single "..., while ..., and ..." run-on.',
         observed: `CV ${map.sentenceLengthCV.toFixed(2)}`,
         target: `CV ≥ 0.36`,
       });
@@ -594,7 +594,7 @@ export function getTriggeredStyleRules(
         target: `${Math.round(target.shortSentencePct)}–12%`,
       });
     }
-    if (map.longWordPct > (isAcademic ? 32 : 24)) {
+    if (map.longWordPct > (isAcademic ? 28 : 22)) {
       rules.push({
         id: 'en-wordlen-high',
         titleTr: 'Uzun / şişirilmiş sözcük yoğunluğu',
@@ -620,7 +620,7 @@ export function getTriggeredStyleRules(
         target: `~${target.mattr40.toFixed(1)}%`,
       });
     }
-    if (isAcademic && map.parenPer100 < 0.35) {
+    if (isAcademic && map.longWordPct >= 25 && map.parenPer100 < 0.35) {
       rules.push({
         id: 'en-paren-low',
         titleTr: 'Parantez içi somut açıklama eksik',

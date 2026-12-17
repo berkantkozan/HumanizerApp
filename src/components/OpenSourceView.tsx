@@ -1,12 +1,14 @@
-import { Check, Code2, Database, Globe, Layers, Search } from 'lucide-react';
+import { Check, Code2, Cpu, Database, Download, Globe, Layers, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiUrl, getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
 import type { Translations } from '../lib/i18n';
 import { CORPUS_META, CORPUS_SOURCES, EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
-import type { AppLanguage } from '../shared/types';
+import type { AppLanguage, NeuralEngineCapabilities } from '../shared/types';
 
 interface OpenSourceViewProps {
   appLang: AppLanguage;
+  neuralCapabilities?: NeuralEngineCapabilities | null;
+  onRefreshCapabilities?: () => Promise<void>;
   t: Translations;
 }
 
@@ -46,10 +48,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
 
-export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
+export function OpenSourceView({
+  appLang,
+  neuralCapabilities,
+  onRefreshCapabilities,
+  t,
+}: OpenSourceViewProps) {
   const [backendUrl, setBackendUrl] = useState<string>(() => getStoredApiBaseUrl());
   const [savedFlag, setSavedFlag] = useState(false);
   const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
+  const [testNeuralNote, setTestNeuralNote] = useState<string | null>(null);
+  const [bundleError, setBundleError] = useState<string | null>(null);
+  const [isDownloadingBundle, setIsDownloadingBundle] = useState(false);
 
   const [benchLang, setBenchLang] = useState<'tr' | 'en'>(appLang);
   const [explorerLabel, setExplorerLabel] = useState<'all' | 'human' | 'ai'>('all');
@@ -101,6 +111,8 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
     setStoredApiBaseUrl(backendUrl);
     setSavedFlag(true);
     setTestStatus('idle');
+    setTestNeuralNote(null);
+    onRefreshCapabilities?.();
     setTimeout(() => setSavedFlag(false), 1800);
   };
 
@@ -108,13 +120,68 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
     const base = backendUrl.trim().replace(/\/+$/, '');
     if (!base) return;
     setTestStatus('testing');
+    setTestNeuralNote(null);
     try {
-      const res = await fetch(`${base}/api/health`);
+      const res = await fetch(`${base}/api/health?force=1`);
       if (!res.ok) throw new Error('Health check failed');
-      const data = (await res.json()) as { status?: string };
-      setTestStatus(data.status === 'ok' ? 'ok' : 'error');
+      const data = (await res.json()) as {
+        status?: string;
+        neuralEngine?: NeuralEngineCapabilities;
+      };
+      if (data.status === 'ok') {
+        setTestStatus('ok');
+        const ne = data.neuralEngine;
+        if (ne?.configured && ne.available) {
+          const loaded = ne.detectorsLoaded.length ? ne.detectorsLoaded.join(', ') : 'hazırlanıyor';
+          setTestNeuralNote(
+            appLang === 'tr'
+              ? `Nöral HF Space bağlı (${loaded}).`
+              : `Neural HF Space connected (${loaded}).`
+          );
+        } else if (ne?.configured) {
+          setTestNeuralNote(
+            appLang === 'tr'
+              ? 'HF_SPACE_URL tanımlı; Space şu an uyku modundan uyanıyor olabilir (30–60 sn).'
+              : 'HF_SPACE_URL is set; your Space may be waking from sleep (30–60s).'
+          );
+        } else {
+          setTestNeuralNote(
+            appLang === 'tr'
+              ? 'HF_SPACE_URL henüz tanımlı değil (yalnızca yüzeysel RAG tahmini etkin).'
+              : 'HF_SPACE_URL is not configured yet (surface RAG fallback only).'
+          );
+        }
+      } else {
+        setTestStatus('error');
+      }
     } catch {
       setTestStatus('error');
+    }
+  };
+
+  const handleDownloadHfBundle = async () => {
+    setIsDownloadingBundle(true);
+    setBundleError(null);
+    try {
+      const res = await fetch(apiUrl('/api/hf-space/bundle'));
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'kalem-hf-space.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setBundleError(
+        appLang === 'tr'
+          ? 'Paket indirilemedi; önce canlı sunucuyu bağlayın veya GitHub deponuzdaki /hf-space klasörünü doğrudan kullanın.'
+          : 'Could not download bundle; connect your live backend first or upload the /hf-space folder directly from your GitHub repo.'
+      );
+    } finally {
+      setIsDownloadingBundle(false);
     }
   };
 
@@ -308,6 +375,201 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
           <p className="mt-2 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
             {t.openSourceView.githubReadyDesc}
           </p>
+        </div>
+      </section>
+
+      {/* Free Hugging Face Spaces Neural Model Service Setup */}
+      <section
+        id="hf-space-setup"
+        className="mt-10 overflow-hidden rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4E4DF] p-6 dark:border-[#27272A]">
+          <div className="max-w-2xl">
+            <div className="flex items-center gap-2 text-[#1D4ED8] dark:text-[#3B82F6]">
+              <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="text-xs font-semibold">
+                {appLang === 'tr'
+                  ? 'Hugging Face Spaces · CPU Basic (16 GB RAM · Ücretsiz)'
+                  : 'Hugging Face Spaces · CPU Basic (16 GB RAM · Free)'}
+              </span>
+            </div>
+            <h2 className="mt-2 font-display text-2xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              {appLang === 'tr'
+                ? 'Hazır Açık Kaynak Nöral Dedektörler ve İnsansılaştırıcılar'
+                : 'Integrated Pretrained Neural Detectors & Open-Weight Humanizers'}
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
+              {appLang === 'tr'
+                ? 'Render ücretsiz planı 512 MB RAM ile sınırlı olduğu için hazır büyük modeller ayrı, tamamen ücretsiz (kredi kartısız) bir Hugging Face Docker Space üzerinde çalışır. Kalem Studio backend’i bu servise bağlandığında gerçek EN/TR nöral dedektörler ve "Açık Model" yeniden yazım modu otomatik etkinleşir.'
+                : 'Because Render Free is limited to 512 MB RAM, the pretrained models run inside a separate, completely free (no credit card) 16 GB Hugging Face Docker Space. Once linked, real EN/TR neural detection and the Open Model rewrite mode activate automatically.'}
+            </p>
+            {neuralCapabilities?.configured && (
+              <p className="mt-2 text-xs font-medium text-[#15803D] dark:text-[#4ADE80]">
+                {neuralCapabilities.available
+                  ? appLang === 'tr'
+                    ? `Bağlı Space etkin — yüklü dedektörler: ${neuralCapabilities.detectorsLoaded.join(', ') || 'hazırlanıyor'}.`
+                    : `Connected Space active — loaded detectors: ${neuralCapabilities.detectorsLoaded.join(', ') || 'warming up'}.`
+                  : appLang === 'tr'
+                    ? 'HF_SPACE_URL tanımlı; Space uykudan uyanıyor veya ilk kez model indiriyor olabilir.'
+                    : 'HF_SPACE_URL is configured; the Space may be waking from sleep or downloading weights.'}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadHfBundle}
+            disabled={isDownloadingBundle}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {isDownloadingBundle
+                ? '...'
+                : appLang === 'tr'
+                  ? 'HF Space Paketini İndir (.zip)'
+                  : 'Download HF Space Bundle (.zip)'}
+            </span>
+          </button>
+        </div>
+
+        {bundleError && (
+          <p className="border-b border-[#E4E4DF] bg-[#FEF3C7]/40 px-6 py-2.5 text-xs text-[#78350F] dark:border-[#27272A] dark:bg-[#451A03]/25 dark:text-[#FDE68A]">
+            {bundleError}
+          </p>
+        )}
+
+        <div className="overflow-x-auto border-b border-[#E4E4DF] dark:border-[#27272A]">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#E4E4DF] bg-[#F8F8F6] text-[#6B6B68] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#A1A1AA]">
+              <tr>
+                <th className="px-6 py-2.5 font-medium">{appLang === 'tr' ? 'Görev' : 'Role'}</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Dil' : 'Lang'}</th>
+                <th className="px-4 py-2.5 font-medium">Model</th>
+                <th className="px-3 py-2.5 font-medium">{appLang === 'tr' ? 'Lisans' : 'License'}</th>
+                <th className="px-6 py-2.5 font-medium">{appLang === 'tr' ? 'Çalışma Şekli' : 'Runtime'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E4E4DF] dark:divide-[#27272A]">
+              {[
+                {
+                  roleTr: 'Birincil YZ Dedektörü',
+                  roleEn: 'Primary AI Detector',
+                  lang: 'EN + TR',
+                  id: 'sloptotal/multilingual-fast-ai-detector',
+                  license: 'MIT',
+                  note: 'INT8 ONNX · 294 MB · 2.048 token',
+                },
+                {
+                  roleTr: 'Uzman YZ Dedektörü',
+                  roleEn: 'Specialist AI Detector',
+                  lang: 'EN',
+                  id: 'desklib/ai-text-detector-v1.01',
+                  license: 'MIT',
+                  note: 'DeBERTa-v3-large · PyTorch CPU',
+                },
+                {
+                  roleTr: 'Uzman YZ Dedektörü',
+                  roleEn: 'Specialist AI Detector',
+                  lang: 'TR',
+                  id: 'ads2009/turkish-ai-text-detector-convbert-last',
+                  license: 'Apache-2.0',
+                  note: 'ConvBERTurk · PyTorch CPU',
+                },
+                {
+                  roleTr: 'Açık Ağırlıklı İnsansılaştırıcı',
+                  roleEn: 'Open-Weight Humanizer',
+                  lang: 'TR',
+                  id: 'ekremcet/humanizer-tr',
+                  license: 'Apache-2.0',
+                  note: 'Qwen3-1.7B Q4F16 ONNX · 1.52 GB',
+                },
+                {
+                  roleTr: 'Açık Ağırlıklı İnsansılaştırıcı',
+                  roleEn: 'Open-Weight Humanizer',
+                  lang: 'EN',
+                  id: 'mradermacher/authormist-originality-GGUF',
+                  license: 'MIT',
+                  note: 'Qwen2.5-3B RL Q4_K_M GGUF · 1.84 GB',
+                },
+              ].map((m) => (
+                <tr key={m.id}>
+                  <td className="px-6 py-2.5 text-[#18181B] dark:text-[#F4F4F0]">
+                    {appLang === 'tr' ? m.roleTr : m.roleEn}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">{m.lang}</td>
+                  <td className="px-4 py-2.5 font-mono-tabular font-medium text-[#18181B] dark:text-[#F4F4F0]">
+                    <a
+                      href={`https://huggingface.co/${m.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:text-[#1D4ED8] hover:underline dark:hover:text-[#93C5FD]"
+                    >
+                      {m.id}
+                    </a>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono-tabular text-[#6B6B68] dark:text-[#A1A1AA]">{m.license}</td>
+                  <td className="px-6 py-2.5 font-mono-tabular text-[#52525B] dark:text-[#D4D4D8]">{m.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-3 text-xs leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
+          <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
+            <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              01 · {appLang === 'tr' ? 'Space Oluştur' : 'Create a Space'}
+            </p>
+            <p className="mt-1.5">
+              {appLang === 'tr' ? (
+                <>
+                  <a
+                    href="https://huggingface.co/new-space"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[#1D4ED8] underline dark:text-[#93C5FD]"
+                  >
+                    huggingface.co/new-space
+                  </a>{' '}
+                  adresinde <strong>Docker → Blank</strong> ve <strong>CPU basic (16 GB, FREE)</strong> seçerek ücretsiz bir Space açın (Public önerilir).
+                </>
+              ) : (
+                <>
+                  Open{' '}
+                  <a
+                    href="https://huggingface.co/new-space"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[#1D4ED8] underline dark:text-[#93C5FD]"
+                  >
+                    huggingface.co/new-space
+                  </a>
+                  , pick <strong>Docker → Blank</strong> and <strong>CPU basic (16 GB, FREE)</strong> (Public recommended).
+                </>
+              )}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
+            <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              02 · {appLang === 'tr' ? '4 Dosyayı Yükle' : 'Upload 4 Files'}
+            </p>
+            <p className="mt-1.5">
+              {appLang === 'tr'
+                ? 'Yukarıdan indirdiğiniz .zip içindeki (veya depodaki /hf-space klasöründeki) Dockerfile, requirements.txt, app.py ve README.md dosyalarını Space’in Files → Upload files bölümüne atın. İsteğe bağlı olarak Space Settings → Secrets içine SPACE_API_KEY ekleyin.'
+                : 'Upload Dockerfile, requirements.txt, app.py, and README.md from the downloaded zip (or /hf-space in your repo) under Files → Upload files. Optionally add a SPACE_API_KEY secret in Space Settings.'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-4 dark:border-[#27272A] dark:bg-[#0D0D0F]">
+            <p className="font-mono-tabular font-semibold text-[#18181B] dark:text-[#F4F4F0]">
+              03 · {appLang === 'tr' ? 'Render’a Bağla' : 'Link on Render'}
+            </p>
+            <p className="mt-1.5">
+              {appLang === 'tr'
+                ? 'Render backend servisinizin Environment sekmesine HF_SPACE_URL=https://<kullanici>-<space>.hf.space (ve kullandıysanız HF_SPACE_TOKEN) ekleyip kaydedin. Tüm modeller otomatik devreye girer.'
+                : 'In your Render backend Environment tab, add HF_SPACE_URL=https://<user>-<space>.hf.space (plus HF_SPACE_TOKEN if you set SPACE_API_KEY) and save. All models activate automatically.'}
+            </p>
+          </div>
         </div>
       </section>
 
@@ -701,8 +963,9 @@ export function OpenSourceView({ appLang, t }: OpenSourceViewProps) {
             {testStatus === 'ok' && (
               <p className="mt-2.5 text-xs font-medium text-[#15803D] dark:text-[#4ADE80]">
                 {appLang === 'tr'
-                  ? 'Sunucu bağlantısı doğrulandı (/api/health: ok). Kaydet düğmesine basabilirsiniz.'
-                  : 'Backend connection verified (/api/health: ok). Click Save Backend URL to use it.'}
+                  ? 'Sunucu bağlantısı doğrulandı (/api/health: ok).'
+                  : 'Backend connection verified (/api/health: ok).'}{' '}
+                {testNeuralNote ? testNeuralNote : ''}
               </p>
             )}
             {testStatus === 'error' && (

@@ -37,6 +37,10 @@ export interface Translations {
     presetEnEssay: string;
     humanizeCta: string;
     humanizing: string;
+    engineHybrid: string;
+    engineOpen: string;
+    scanSource: string;
+    scanning: string;
   };
   editor: {
     docTitlePlaceholder: string;
@@ -190,7 +194,11 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       presetTrLit: 'Türkçe Literatür Taraması',
       presetEnEssay: 'İngilizce Araştırma Paragrafı',
       humanizeCta: 'İnsanlaştır',
-      humanizing: 'RAG ile yeniden kuruluyor...',
+      humanizing: 'Yeniden kuruluyor...',
+      engineHybrid: 'Hibrit',
+      engineOpen: 'Açık Model',
+      scanSource: 'Tara',
+      scanning: 'Taranıyor...',
     },
     editor: {
       docTitlePlaceholder: 'Belge başlığı (isteğe bağlı)...',
@@ -352,7 +360,11 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       presetTrLit: 'Turkish Literature Review',
       presetEnEssay: 'English Research Excerpt',
       humanizeCta: 'Humanize',
-      humanizing: 'Rebuilding via RAG...',
+      humanizing: 'Rebuilding...',
+      engineHybrid: 'Hybrid',
+      engineOpen: 'Open Model',
+      scanSource: 'Scan',
+      scanning: 'Scanning...',
     },
     editor: {
       docTitlePlaceholder: 'Document title (optional)...',

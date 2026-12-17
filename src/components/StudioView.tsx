@@ -25,7 +25,9 @@ import {
 } from '../shared/stylometry';
 import type {
   AppLanguage,
+  HumanizeEngine,
   HumanizeLanguage,
+  NeuralAuditSnapshot,
   OutputViewMode,
   PatternFinding,
   RagContextSummary,
@@ -52,11 +54,16 @@ interface StudioViewProps {
   onChangeRegister: (reg: WritingRegister) => void;
   depth: RewriteDepth;
   onChangeDepth: (depth: RewriteDepth) => void;
+  engine: HumanizeEngine;
+  onChangeEngine: (engine: HumanizeEngine) => void;
+  neuralConfigured: boolean;
   preserveCitations: boolean;
   onChangePreserveCitations: (val: boolean) => void;
   userVoiceSample: string;
   onChangeUserVoiceSample: (val: string) => void;
   isHumanizing: boolean;
+  isScanningSource: boolean;
+  onScanSource: () => Promise<void>;
   errorMsg: string | null;
   onRunHumanize: () => Promise<void>;
   onUploadFile: (file: File) => Promise<void>;
@@ -65,10 +72,14 @@ interface StudioViewProps {
   outputMetricsOverride?: StylometricMetrics;
   sourceFindingsOverride?: PatternFinding[];
   outputFindingsOverride?: PatternFinding[];
+  sourceNeuralAudit?: NeuralAuditSnapshot;
+  outputNeuralAudit?: NeuralAuditSnapshot;
+  generatorModel?: string;
   changeNotes: RewriteChangeNote[];
   ragContext?: RagContextSummary;
   onRerollParagraph: (paragraphIndex: number) => Promise<void>;
   rerollingParagraphIndex: number | null;
+  onOpenSetup: () => void;
   t: Translations;
 }
 
@@ -89,11 +100,16 @@ export function StudioView({
   onChangeRegister,
   depth,
   onChangeDepth,
+  engine,
+  onChangeEngine,
+  neuralConfigured,
   preserveCitations,
   onChangePreserveCitations,
   userVoiceSample,
   onChangeUserVoiceSample,
   isHumanizing,
+  isScanningSource,
+  onScanSource,
   errorMsg,
   onRunHumanize,
   onUploadFile,
@@ -102,10 +118,14 @@ export function StudioView({
   outputMetricsOverride,
   sourceFindingsOverride,
   outputFindingsOverride,
+  sourceNeuralAudit,
+  outputNeuralAudit,
+  generatorModel,
   changeNotes,
   ragContext,
   onRerollParagraph,
   rerollingParagraphIndex,
+  onOpenSetup,
   t,
 }: StudioViewProps) {
   const [outputView, setOutputView] = useState<OutputViewMode>('clean');
@@ -370,6 +390,33 @@ export function StudioView({
             ))}
           </div>
 
+          {/* Engine segmented control: Hybrid (Gemini + neural loop) vs Open Model (HF Space) */}
+          <div
+            className="flex items-center gap-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-0.5 dark:border-[#27272A] dark:bg-[#0D0D0F]"
+            role="group"
+            aria-label={appLang === 'tr' ? 'Yazım motoru' : 'Rewrite engine'}
+          >
+            {(
+              [
+                { id: 'hybrid', label: t.toolbar.engineHybrid },
+                { id: 'open', label: t.toolbar.engineOpen },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onChangeEngine(item.id)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  engine === item.id
+                    ? 'bg-white text-[#18181B] shadow-xs dark:bg-[#27272A] dark:text-[#F4F4F0]'
+                    : 'text-[#6B6B68] hover:text-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#F4F4F0]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
           {/* Preserve Citations */}
           <label className="inline-flex items-center gap-2 text-xs font-medium text-[#52525B] cursor-pointer dark:text-[#D4D4D8] whitespace-nowrap">
             <input
@@ -409,7 +456,7 @@ export function StudioView({
           <button
             type="button"
             onClick={onRunHumanize}
-            disabled={isHumanizing || !sourceText.trim()}
+            disabled={isHumanizing || !sourceText.trim() || (engine === 'open' && !neuralConfigured)}
             className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[#1E40AF] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#3B82F6] dark:hover:bg-[#2563EB]"
           >
             <PenLine className="h-4 w-4" aria-hidden="true" />
@@ -418,6 +465,23 @@ export function StudioView({
           </button>
         </div>
       </div>
+
+      {engine === 'open' && !neuralConfigured && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF3C7]/55 px-4 py-2.5 text-xs text-[#78350F] dark:border-[#F59E0B]/30 dark:bg-[#451A03]/35 dark:text-[#FDE68A]">
+          <span>
+            {appLang === 'tr'
+              ? 'Açık Model modu (ekremcet/humanizer-tr ve authormist-originality) için ücretsiz 16 GB Hugging Face Space servisini bağlamanız gerekir.'
+              : 'Open Model mode (ekremcet/humanizer-tr and authormist-originality) requires connecting your free 16 GB Hugging Face Space.'}
+          </span>
+          <button
+            type="button"
+            onClick={onOpenSetup}
+            className="font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
+          >
+            {appLang === 'tr' ? 'Ücretsiz kurulumu aç →' : 'Open free setup →'}
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Personal Voice Sample (injected as primary human RAG exemplar) */}
       <div className="mt-3 rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] dark:border-[#27272A] dark:bg-[#151518]">
@@ -604,7 +668,25 @@ export function StudioView({
                 <span aria-hidden="true">·</span>
                 <span className={getRiskDescriptor(sourceMetrics.estimatedAiSignalPct).textClass}>
                   {sourceMetrics.estimatedAiSignalPct}%
+                  {sourceMetrics.scoreSource === 'neural'
+                    ? appLang === 'tr'
+                      ? ' (nöral)'
+                      : ' (neural)'
+                    : ''}
                 </span>
+                {sourceMetrics.wordCount >= 15 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={onScanSource}
+                      disabled={isScanningSource || isHumanizing}
+                      className="font-sans font-medium text-[#1D4ED8] hover:underline disabled:opacity-50 cursor-pointer dark:text-[#93C5FD]"
+                    >
+                      {isScanningSource ? t.toolbar.scanning : t.toolbar.scanSource}
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -656,9 +738,13 @@ export function StudioView({
             {isHumanizing ? (
               <div className="space-y-4 p-5" aria-busy="true">
                 <p className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-                  {appLang === 'tr'
-                    ? 'RAG indeksinden en yakın insan ve YZ örnekleri getiriliyor, notlara ayrıştırılıp sıfırdan yazılıyor...'
-                    : 'Retrieving nearest human & AI exemplars, distilling to raw notes, and drafting fresh prose...'}
+                  {engine === 'open'
+                    ? appLang === 'tr'
+                      ? 'Açık ağırlıklı model (Hugging Face Space) metni yeniden yazıyor ve nöral dedektörle doğruluyor — ücretsiz CPU üzerinde 30–60 saniye sürebilir...'
+                      : 'The open-weight model (Hugging Face Space) is rewriting your draft and verifying with neural detectors—this may take 30–60 seconds on free CPU...'
+                    : appLang === 'tr'
+                      ? 'Metin taranıyor, RAG referansları alınıyor ve doğal insan ritmiyle yeniden kuruluyor...'
+                      : 'Scanning text, retrieving style exemplars, and drafting natural prose...'}
                 </p>
                 <div className="h-4 w-11/12 animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
                 <div className="h-4 w-full animate-pulse rounded bg-[#E4E4DF] dark:bg-[#27272A]" />
@@ -678,6 +764,24 @@ export function StudioView({
                       <p className="text-xs font-semibold text-[#18181B] dark:text-[#F4F4F0]">
                         {t.metrics.ragTitle}
                       </p>
+                      {(sourceNeuralAudit || outputNeuralAudit) && (
+                        <p className="mt-1 font-mono-tabular text-xs text-[#1D4ED8] dark:text-[#93C5FD]">
+                          {appLang === 'tr' ? 'Nöral dedektör' : 'Neural detectors'}:{' '}
+                          {(outputNeuralAudit ?? sourceNeuralAudit)!.engines
+                            .map((eng) => {
+                              const prev = sourceNeuralAudit?.engines.find((s) => s.label === eng.label);
+                              return prev && outputNeuralAudit
+                                ? `${eng.label} ${prev.aiPct}% → ${eng.aiPct}%`
+                                : `${eng.label} ${eng.aiPct}%`;
+                            })
+                            .join(' · ')}
+                        </p>
+                      )}
+                      {generatorModel && generatorModel !== 'gemini' && (
+                        <p className="mt-1 font-mono-tabular text-xs text-[#15803D] dark:text-[#4ADE80]">
+                          {appLang === 'tr' ? 'Üretim modeli' : 'Generator model'}: {generatorModel}
+                        </p>
+                      )}
                       <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
                         {ragContext.embeddingUsed ? ragContext.embeddingModel : 'TF-IDF'} + 20-dim stylometry ·{' '}
                         {ragContext.languagePoolSize} {appLang === 'tr' ? 'indeksli pasaj' : 'indexed passages'} ·{' '}
@@ -855,6 +959,29 @@ export function StudioView({
               </div>
             ) : (
               <div className="max-h-[460px] min-h-[380px] space-y-5 overflow-y-auto p-5 text-[#18181B] dark:text-[#F4F4F0]">
+                {outputNeuralAudit?.paragraphs && outputNeuralAudit.paragraphs.length > 0 && (
+                  <div className="border-b border-[#E4E4DF] pb-3 dark:border-[#27272A]">
+                    <p className="text-xs font-semibold text-[#6B6B68] dark:text-[#A1A1AA]">
+                      {appLang === 'tr' ? 'Paragraf Bazlı Nöral Skor' : 'Per-Paragraph Neural Score'}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2 font-mono-tabular text-xs">
+                      {outputNeuralAudit.paragraphs.map((p) => (
+                        <button
+                          key={p.index}
+                          type="button"
+                          onClick={() => onRerollParagraph(p.index)}
+                          disabled={rerollingParagraphIndex !== null}
+                          title={appLang === 'tr' ? 'Bu paragrafı yeniden yaz' : 'Rewrite this paragraph'}
+                          className={`rounded border border-[#E4E4DF] px-2 py-0.5 transition-colors hover:border-[#1D4ED8] disabled:opacity-50 cursor-pointer dark:border-[#27272A] ${
+                            getRiskDescriptor(p.aiPct).textClass
+                          }`}
+                        >
+                          P{p.index + 1}: {p.aiPct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div>
                   <p className="text-xs font-semibold text-[#6B6B68] dark:text-[#A1A1AA]">
                     {t.metrics.detectedStructuresTitle} ({outputFindings.length})
@@ -923,31 +1050,88 @@ export function StudioView({
       {/* Full-Width 4-Column RAG & Stylometric Verification Strip */}
       {outputMetrics && (
         <>
-          <section className="mt-6 grid grid-cols-1 divide-y divide-[#E4E4DF] rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#27272A] dark:border-[#27272A] dark:bg-[#151518]">
+          {ragContext?.fidelityNote && (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D97706]/35 bg-[#FEF3C7]/55 px-4 py-3 text-xs leading-relaxed text-[#78350F] dark:border-[#F59E0B]/30 dark:bg-[#451A03]/35 dark:text-[#FDE68A]">
+              <span>{ragContext.fidelityNote}</span>
+              {!neuralConfigured && (
+                <button
+                  type="button"
+                  onClick={onOpenSetup}
+                  className="shrink-0 font-semibold underline underline-offset-2 cursor-pointer hover:opacity-80"
+                >
+                  {appLang === 'tr' ? 'HF Space kurulumu →' : 'HF Space setup →'}
+                </button>
+              )}
+            </div>
+          )}
+
+          <section className="mt-4 grid grid-cols-1 divide-y divide-[#E4E4DF] rounded-xl border border-[#E4E4DF] bg-[#FFFFFF] sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-[#27272A] dark:border-[#27272A] dark:bg-[#151518]">
             <div className="p-5">
               <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-                {t.metrics.aiSignal}
+                {outputMetrics.scoreSource === 'neural'
+                  ? appLang === 'tr'
+                    ? 'Nöral Dedektör YZ Skoru'
+                    : 'Neural AI Detector Score'
+                  : appLang === 'tr'
+                    ? 'Yüzeysel RAG Tahmini'
+                    : 'Surface RAG Estimate'}
               </p>
-              <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
-                <span className="text-sm text-[#A1A1AA] line-through">
-                  {sourceMetrics.estimatedAiSignalPct}%
-                </span>
-                <span
-                  className={`text-2xl font-semibold ${
-                    getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass
-                  }`}
-                >
-                  {outputMetrics.estimatedAiSignalPct}%
-                </span>
-              </div>
+              {(() => {
+                const delta = outputMetrics.estimatedAiSignalPct - sourceMetrics.estimatedAiSignalPct;
+                return (
+                  <div className="mt-2 flex items-baseline gap-2 font-mono-tabular">
+                    <span className={`text-sm text-[#A1A1AA] ${delta < 0 ? 'line-through' : ''}`}>
+                      {sourceMetrics.estimatedAiSignalPct}%
+                    </span>
+                    {delta >= 0 && <span className="text-xs text-[#A1A1AA]">→</span>}
+                    <span
+                      className={`text-2xl font-semibold ${
+                        getRiskDescriptor(outputMetrics.estimatedAiSignalPct).textClass
+                      }`}
+                    >
+                      {outputMetrics.estimatedAiSignalPct}%
+                    </span>
+                    {delta < 0 && (
+                      <span className="text-xs font-medium text-[#059669] dark:text-[#34D399]">
+                        {delta}
+                      </span>
+                    )}
+                    {delta > 0 && (
+                      <span className="text-xs font-medium text-[#B45309] dark:text-[#FBBF24]">
+                        +{delta}
+                      </span>
+                    )}
+                    {delta === 0 && (
+                      <span className="text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+                        {rebuiltPct === 0
+                          ? appLang === 'tr'
+                            ? 'korundu'
+                            : 'kept'
+                          : appLang === 'tr'
+                            ? 'değişmedi'
+                            : 'same'}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               <p className="mt-1 text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
-                {ragContext?.outputAudit
-                  ? `${appLang === 'tr' ? 'k-NN komşu' : 'k-NN neighbors'}: ${
-                      ragContext.sourceAudit.aiNeighborCount
-                    }/${ragContext.sourceAudit.k} → ${ragContext.outputAudit.aiNeighborCount}/${
-                      ragContext.outputAudit.k
-                    } AI`
-                  : getRiskDescriptor(outputMetrics.estimatedAiSignalPct).label}
+                {outputNeuralAudit
+                  ? outputNeuralAudit.engines
+                      .map((eng) => {
+                        const prev = sourceNeuralAudit?.engines.find((s) => s.label === eng.label);
+                        return prev
+                          ? `${eng.label.split(' ')[0]} ${prev.aiPct}%→${eng.aiPct}%`
+                          : `${eng.label.split(' ')[0]} ${eng.aiPct}%`;
+                      })
+                      .join(' · ')
+                  : ragContext?.outputAudit
+                    ? `${appLang === 'tr' ? 'k-NN komşu' : 'k-NN neighbors'}: ${
+                        ragContext.sourceAudit.aiNeighborCount
+                      }/${ragContext.sourceAudit.k} → ${ragContext.outputAudit.aiNeighborCount}/${
+                        ragContext.outputAudit.k
+                      } AI`
+                    : getRiskDescriptor(outputMetrics.estimatedAiSignalPct).label}
               </p>
             </div>
 
@@ -972,7 +1156,11 @@ export function StudioView({
 
             <div className="p-5">
               <p className="text-xs font-medium text-[#6B6B68] dark:text-[#A1A1AA]">
-                {t.metrics.copulaDensity}
+                {outputMetrics.detectedLanguage === 'tr'
+                  ? t.metrics.copulaDensity
+                  : appLang === 'tr'
+                    ? 'Yapısal Kalıp / 100 kel.'
+                    : 'Structural Tells / 100w'}
               </p>
               <div className="mt-2 flex items-baseline gap-2.5 font-mono-tabular">
                 {outputMetrics.detectedLanguage === 'tr' ? (
@@ -993,7 +1181,14 @@ export function StudioView({
                   </>
                 )}
               </div>
-              <p className="mt-1 font-mono-tabular text-xs text-[#6B6B68] dark:text-[#A1A1AA]">
+              <p
+                className={`mt-1 font-mono-tabular text-xs ${
+                  outputMetrics.detectedLanguage === 'en' &&
+                  outputMetrics.longWordPct >= sourceMetrics.longWordPct + 5
+                    ? 'text-[#B45309] dark:text-[#FBBF24]'
+                    : 'text-[#6B6B68] dark:text-[#A1A1AA]'
+                }`}
+              >
                 {outputMetrics.detectedLanguage === 'tr'
                   ? `${appLang === 'tr' ? 'Virgül/100w' : 'Commas/100w'}: ${sourceMetrics.commaPer100} → ${outputMetrics.commaPer100}`
                   : `${appLang === 'tr' ? 'Uzun kel. (8+)' : 'Long words (8+)'}: ${sourceMetrics.longWordPct}% → ${outputMetrics.longWordPct}%`}
@@ -1016,8 +1211,11 @@ export function StudioView({
           </section>
 
           <p className="mt-2.5 text-xs leading-relaxed text-[#6B6B68] dark:text-[#A1A1AA]">
-            {t.metrics.disclaimer}
-            {ragContext?.fidelityNote ? ` (${ragContext.fidelityNote})` : ''}
+            {outputMetrics.scoreSource === 'neural'
+              ? appLang === 'tr'
+                ? 'Not: Bu skorlar Hugging Face Space üzerinde çalışan açık kaynaklı nöral dedektörlerden (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk) alınır; hiçbir araç ticari dedektörlerde %0 garantisi vermez. Kritik teslimlerde son okumayı elle yapın.'
+                : 'Note: Scores come from open-source neural detectors running on your Hugging Face Space (SlopTotal mmBERT, Desklib DeBERTa-v3 / ConvBERTurk). No tool guarantees 0% on commercial detectors—review critical drafts by hand.'
+              : t.metrics.disclaimer}
           </p>
 
           {/* Compact Corpus Profile Comparison Table */}

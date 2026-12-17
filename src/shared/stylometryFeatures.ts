@@ -338,7 +338,7 @@ export const RE_EN_NEGPAR =
 export const RE_EN_TRAILING_ING =
   /,\s+(?:(?:thereby|thus|effectively|ultimately)\s+)?[a-z]{4,}ing\b/gi;
 export const RE_TR_CALQUE =
-  /(?<![\p{L}])(?:[\p{L}]+\s+bir\s+şekilde|tarafından\s+[\p{L}]+(?:\s+[\p{L}]+)?\s*(?:edil|yapıl|gerçekleştiril|yürütül|kullanıl)[\p{L}]*)(?![\p{L}])/giu;
+  /(?<![\p{L}])(?:[\p{L}]+\s+bir\s+(?:şekilde|biçimde)|tarafından\s+[\p{L}]+(?:\s+[\p{L}]+)?\s*(?:edil|yapıl|gerçekleştiril|yürütül|kullanıl)[\p{L}]*)(?![\p{L}])/giu;
 export const RE_TR_FALSE_RANGE =
   /(?<![\p{L}])[\p{L}]+'?(?:ten|tan|den|dan)\s+[\p{L}]+'?(?:ye|ya)\s+kadar(?![\p{L}])/giu;
 export const RE_EN_FALSE_RANGE =

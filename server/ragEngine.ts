@@ -62,6 +62,42 @@ interface LoadedEntry extends RawIndexEntry {
   embVec: Float32Array | null;
   tfidf: Map<string, number>;
   tfidfNorm: number;
+  cleanForExemplar: boolean;
+}
+
+const RE_HARD_JUNK =
+  /image \d+ of|caption close|getty images|reuters\/|\(ap\)\s*—|associated press|subscribe|read more|copyright|©|https?:\/\/|click here|advertisement|fotoğraf:|haberin devamı|now playing:|all rights reserved|sign up for|newsletter|follow us|share this|comments \(/i;
+
+const RE_TR_REDACTED_GAP = /\s['’](?:nun|nın|nin|nün|ne|na|ye|ya|te|ta|de|da|t[ae]n|d[ae]n)?(?![\p{L}])|\s,\s/u;
+
+const RE_HUMAN_CLICHE_REJECT =
+  /önemli bir rol|büyük önem taşı|hayati bir öneme|kritik bir öneme|kritik bir zorluk|kapsamlı bir şekilde|etkili bir şekilde|köklü bir şekilde|\bdelve\b|\btapestry\b|\btestament\b|\bmultifaceted\b|paradigm shift|plays a crucial role|it is worth noting|in today's fast-paced|\butilize\b|\bfacilitate\b/i;
+
+function hasDuplicatedPrefix(text: string): boolean {
+  const words = text.trim().split(/\s+/);
+  for (let len = 5; len <= 12; len++) {
+    if (words.length < len * 2) continue;
+    const a = words.slice(0, len).join(' ').toLowerCase();
+    const b = words.slice(len, len * 2).join(' ').toLowerCase();
+    if (a === b) return true;
+  }
+  return false;
+}
+
+function isHardJunkSnippet(text: string): boolean {
+  return RE_HARD_JUNK.test(text) || hasDuplicatedPrefix(text);
+}
+
+function isCleanHumanExemplar(entry: RawIndexEntry): boolean {
+  const s = entry.snippet.trim();
+  if (s.length < 180) return false;
+  if (!/^[\p{Lu}0-9"“]/u.test(s)) return false;
+  if (isHardJunkSnippet(s)) return false;
+  // tum-nlp human snippets frequently glue unpunctuated headlines onto the lead sentence
+  if (entry.dataset === 'tum-nlp/neural-news-benchmark') return false;
+  if (entry.lang === 'tr' && RE_TR_REDACTED_GAP.test(s)) return false;
+  if (RE_HUMAN_CLICHE_REJECT.test(s)) return false;
+  return true;
 }
 
 interface LoadedIndex {
@@ -169,16 +205,19 @@ export function loadStyleRagIndex(): LoadedIndex | null {
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as RawIndexFile;
     const scale = raw.quantScale || 380;
-    const all: LoadedEntry[] = raw.entries.map((e) => {
-      const idfMap = e.lang === 'tr' ? raw.idf.tr : raw.idf.en;
-      const { map, norm } = buildTfidf(e.snippet, e.lang, idfMap);
-      return {
-        ...e,
-        embVec: dequantizeBase64(e.emb, scale),
-        tfidf: map,
-        tfidfNorm: norm,
-      };
-    });
+    const all: LoadedEntry[] = raw.entries
+      .filter((e) => !isHardJunkSnippet(e.snippet))
+      .map((e) => {
+        const idfMap = e.lang === 'tr' ? raw.idf.tr : raw.idf.en;
+        const { map, norm } = buildTfidf(e.snippet, e.lang, idfMap);
+        return {
+          ...e,
+          embVec: dequantizeBase64(e.emb, scale),
+          tfidf: map,
+          tfidfNorm: norm,
+          cleanForExemplar: e.label === 'human' ? isCleanHumanExemplar(e) : /^[\p{Lu}0-9"“]/u.test(e.snippet.trim()),
+        };
+      });
     cachedIndex = {
       meta: {
         version: raw.version,
@@ -266,13 +305,14 @@ export async function queryStyleRag(params: {
   if (pool.length === 0) return null;
 
   const features = extractStylometricFeatures(text, lang);
-  const prof = EMPIRICAL_PROFILES[lang];
-  const model = lang === 'tr' ? idx.meta.models.tr : idx.meta.models.en;
+  const baseModel = lang === 'tr' ? idx.meta.models.tr : idx.meta.models.en;
+  // Use the higher-accuracy (92.8% CV) modern GPT-4/4o model for Turkish stylometric weighting
+  const styleModel = lang === 'tr' && idx.meta.models.trModern ? idx.meta.models.trModern : baseModel;
 
-  let logProb = scoreLogisticProbability(model, features.vector);
+  let logProb = scoreLogisticProbability(baseModel, features.vector);
   if (lang === 'tr' && idx.meta.models.trModern) {
     const modProb = scoreLogisticProbability(idx.meta.models.trModern, features.vector);
-    logProb = 0.45 * logProb + 0.55 * modProb;
+    logProb = 0.25 * logProb + 0.75 * modProb;
   }
   const logisticAiPct = Math.round(logProb * 100);
 
@@ -286,15 +326,30 @@ export async function queryStyleRag(params: {
   const idfMap = lang === 'tr' ? idx.idf.tr : idx.idf.en;
   const qTfidf = buildTfidf(text, lang, idfMap);
 
-  const scored = pool.map((entry) => {
-    const styleSim = cosineWeightedStyle(features.vector, entry.vec, model);
+  const rawScored = pool.map((entry) => {
+    const styleSim = cosineWeightedStyle(features.vector, entry.vec, styleModel);
     const lexSim = cosineTfidf(qTfidf.map, qTfidf.norm, entry.tfidf, entry.tfidfNorm);
     const semSim =
       embeddingUsed && entry.embVec ? dotFloat32(queryEmb, entry.embVec) : lexSim;
     const hasEmb = embeddingUsed && entry.embVec !== null;
-    // Hybrid classification similarity: 55% neural embedding + 45% weighted stylometry (or 30% TF-IDF + 70% stylometry when offline)
-    const hybridSim = hasEmb ? 0.55 * semSim + 0.45 * styleSim : 0.30 * lexSim + 0.70 * styleSim;
-    return { entry, styleSim, semSim, lexSim, hybridSim, hasEmb };
+    return { entry, styleSim, semSim, lexSim, hasEmb };
+  });
+
+  // Z-normalize semantic and stylometric similarities within the language pool so their different spreads balance fairly
+  const zStats = (vals: number[]) => {
+    const mean = vals.reduce((a, b) => a + b, 0) / Math.max(vals.length, 1);
+    const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(vals.length, 1)) || 1;
+    return { mean, std };
+  };
+  const semStats = zStats(rawScored.map((r) => r.semSim));
+  const styleStats = zStats(rawScored.map((r) => r.styleSim));
+
+  const scored = rawScored.map((r) => {
+    const semZ = (r.semSim - semStats.mean) / semStats.std;
+    const styleZ = (r.styleSim - styleStats.mean) / styleStats.std;
+    // 45% embedding + 55% stylometry (or 30% TF-IDF + 70% stylometry when offline)
+    const hybridSim = r.hasEmb ? 0.45 * semZ + 0.55 * styleZ : 0.30 * semZ + 0.70 * styleZ;
+    return { ...r, semZ, styleZ, hybridSim };
   });
 
   // k-NN softmax-weighted audit
@@ -305,7 +360,7 @@ export async function queryStyleRag(params: {
   let totalWeight = 0;
   let aiNeighborCount = 0;
   for (const n of neighbors) {
-    const w = Math.exp(n.hybridSim * 6);
+    const w = Math.exp(Math.max(-4, Math.min(4, n.hybridSim)));
     totalWeight += w;
     if (n.entry.label === 'ai') {
       aiWeight += w;
@@ -315,40 +370,46 @@ export async function queryStyleRag(params: {
   const knnAiPct = Math.round((aiWeight / (totalWeight || 1)) * 100);
   const humanNeighborCount = effectiveK - aiNeighborCount;
 
-  // Honest hybrid blend (55% k-NN neighborhood + 45% 2,260-doc logistic regression)
-  let rawHybrid = 0.55 * knnAiPct + 0.45 * logisticAiPct;
+  // Honest hybrid blend (50% k-NN neighborhood + 50% 2,260-doc logistic regression)
+  let rawHybrid = 0.5 * knnAiPct + 0.5 * logisticAiPct;
   if (features.wordCount < 30) {
     rawHybrid = 0.6 * rawHybrid + 0.4 * 45;
   }
   const hybridAiPct = Math.max(5, Math.min(97, Math.round(rawHybrid)));
 
-  // Retrieve top AI anti-patterns most similar to the user's draft (prefer modern LLM models slightly)
+  // Retrieve top clean AI anti-patterns most similar to the user's draft (prefer modern LLM models slightly)
   const aiRanked = scored
-    .filter((s) => s.entry.label === 'ai')
+    .filter((s) => s.entry.label === 'ai' && s.entry.cleanForExemplar)
     .map((s) => {
-      const modernBonus = /gpt-4|gpt4|chatgpt|mistral|llama-chat/i.test(s.entry.model) ? 0.08 : 0;
-      const regBonus = s.entry.register === register ? 0.06 : 0;
+      const modernBonus = /gpt-4|gpt4|chatgpt|mistral|llama-chat/i.test(s.entry.model) ? 0.25 : 0;
+      const regBonus = s.entry.register === register ? 0.15 : 0;
       return { ...s, score: s.hybridSim + modernBonus + regBonus };
     })
     .sort((a, b) => b.score - a.score);
   const aiPicked = pickDiverse(aiRanked, numExamples, 1);
 
-  // Retrieve top Human cadence exemplars: match register + domain proximity + authentic low-AI stylometry!
+  // Retrieve diverse, spotless human cadence exemplars (avoid locking academic drafts to stiff CS arXiv abstracts!)
+  const maxExemplarLongW = Math.max(features.map.longWordPct + 4, register === 'technical' ? 30 : 23);
   const humanRanked = scored
-    .filter((s) => s.entry.label === 'human')
+    .filter((s) => s.entry.label === 'human' && s.entry.cleanForExemplar && s.entry.logProb <= 0.45)
     .map((s) => {
-      const regBonus =
-        s.entry.register === register
-          ? 0.28
-          : (register === 'academic' && s.entry.register === 'technical') ||
-              (register === 'technical' && s.entry.register === 'academic')
-            ? 0.14
-            : 0;
+      let regBonus = 0;
+      if (register === 'academic') {
+        // Blend clean academic with crisp editorial journalism so humanities/general essays stay natural
+        if (s.entry.register === 'academic') regBonus = 0.18;
+        else if (s.entry.register === 'editorial') regBonus = 0.16;
+        else if (s.entry.register === 'conversational') regBonus = 0.06;
+      } else if (register === 'technical') {
+        if (s.entry.register === 'technical') regBonus = 0.28;
+        else if (s.entry.register === 'academic') regBonus = 0.16;
+      } else if (s.entry.register === register) {
+        regBonus = 0.26;
+      }
       const authenticity = 1 - s.entry.logProb;
-      const burstBonus = s.entry.vec[2] >= 0.34 ? 0.08 : 0; // sentenceLengthCV
+      const longWordPenalty = Math.max(0, s.entry.vec[7] - maxExemplarLongW) * 0.04;
       return {
         ...s,
-        score: regBonus + 0.42 * s.semSim + 0.35 * authenticity + burstBonus,
+        score: regBonus + 0.55 * s.semZ + 0.18 * authenticity - longWordPenalty,
       };
     })
     .sort((a, b) => b.score - a.score);
@@ -401,7 +462,7 @@ export async function queryStyleRag(params: {
     model: a.entry.model,
     snippet: a.entry.snippet,
     traits: a.entry.traits,
-    similarityPct: Math.max(1, Math.min(99, Math.round(((a.hybridSim + 1) / 2) * 100))),
+    similarityPct: Math.max(1, Math.min(99, Math.round((1 / (1 + Math.exp(-a.hybridSim))) * 100))),
   }));
 
   const triggeredRules = getTriggeredStyleRules(lang, features.map, register);

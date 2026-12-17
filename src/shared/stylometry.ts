@@ -22,6 +22,7 @@ import {
 } from './stylometryFeatures.ts';
 import type {
   CorpusDimensionDelta,
+  NeuralAuditSnapshot,
   PatternFinding,
   RagAuditSnapshot,
   RewriteChangeNote,
@@ -59,6 +60,29 @@ const RE_TR_LEX_HIGH = buildUnicodePhraseRegex([
   'verimli bir şekilde',
   'sürdürülebilir bir şekilde',
   'başarılı bir şekilde',
+  'köklü bir şekilde',
+  'belirgin bir şekilde',
+  'kapsamlı bir biçimde',
+  'etkili bir biçimde',
+  'sürdürülebilir bir biçimde',
+  'köklü bir biçimde',
+  'olanak sağlar',
+  'olanak sağlamakta',
+  'olanak sağlamaktadır',
+  'olanak tanır',
+  'olanak tanımakta',
+  'olanak tanımaktadır',
+  'beraberinde getirir',
+  'beraberinde getirmekte',
+  'beraberinde getirmektedir',
+  'katkı sağlar',
+  'katkı sağlamakta',
+  'katkı sağlamaktadır',
+  'zemin hazırlar',
+  'zemin hazırlamakta',
+  'zemin hazırlamaktadır',
+  'hızla yaygınlaşması',
+  'hızla artan',
   'gözler önüne serer',
   'ışık tutar',
   'yol haritası',
@@ -106,6 +130,29 @@ const RE_TR_LEX_MED = buildUnicodePhraseRegex(
         'verimli bir şekilde',
         'sürdürülebilir bir şekilde',
         'başarılı bir şekilde',
+        'köklü bir şekilde',
+        'belirgin bir şekilde',
+        'kapsamlı bir biçimde',
+        'etkili bir biçimde',
+        'sürdürülebilir bir biçimde',
+        'köklü bir biçimde',
+        'olanak sağlar',
+        'olanak sağlamakta',
+        'olanak sağlamaktadır',
+        'olanak tanır',
+        'olanak tanımakta',
+        'olanak tanımaktadır',
+        'beraberinde getirir',
+        'beraberinde getirmekte',
+        'beraberinde getirmektedir',
+        'katkı sağlar',
+        'katkı sağlamakta',
+        'katkı sağlamaktadır',
+        'zemin hazırlar',
+        'zemin hazırlamakta',
+        'zemin hazırlamaktadır',
+        'hızla yaygınlaşması',
+        'hızla artan',
         'gözler önüne serer',
         'ışık tutar',
         'yol haritası',
@@ -475,6 +522,40 @@ function buildCorpusDeltas(
   ];
 }
 
+export function computeStructuralAndPhrasePenalty(params: {
+  lang: 'tr' | 'en';
+  wordCount: number;
+  sentenceCount: number;
+  sentenceLengthCV: number;
+  makMekEndingPct: number;
+  findings: PatternFinding[];
+}): number {
+  const { lang, wordCount, sentenceCount, sentenceLengthCV, makMekEndingPct, findings } = params;
+  let penalty = 0;
+  if (lang === 'tr' && makMekEndingPct >= 50) penalty += 12;
+  else if (lang === 'tr' && makMekEndingPct >= 35) penalty += 6;
+  if (sentenceCount >= 4 && sentenceLengthCV < 0.22) penalty += 10;
+
+  // High-precision phrase-density safeguard (catches conjugated/cliché-packed AI drafts even on news-like topics)
+  let weightedHits = 0;
+  for (const f of findings) {
+    if (f.category === 'uniform_rhythm' || f.category === 'comma_density' || f.category === 'uniform_openers') {
+      continue;
+    }
+    if (f.category === 'copula_chain' && makMekEndingPct < 30) {
+      continue;
+    }
+    if (f.severity === 'high') weightedHits += 1.0;
+    else if (f.severity === 'medium') weightedHits += 0.45;
+    else weightedHits += 0.1;
+  }
+  const per100 = (weightedHits / Math.max(wordCount, 25)) * 100;
+  if (per100 >= 2.2) {
+    penalty += Math.min(38, Math.round((per100 - 1.8) * 6));
+  }
+  return penalty;
+}
+
 export function analyzeStylometry(
   text: string,
   forcedLang?: 'tr' | 'en',
@@ -601,23 +682,25 @@ export function analyzeStylometry(
   const prof = EMPIRICAL_PROFILES[detectedLanguage];
   let logProb = scoreLogisticProbability(prof.model, raw.vector);
   if (detectedLanguage === 'tr' && prof.modelModern) {
-    // Blend general TR model (79.8% CV) and modern GPT-4/4o TR model (92.8% CV)
+    // Weight the 92.8% modern GPT-4/4o TR model above the 79.8% legacy news-heavy model
     const modernProb = scoreLogisticProbability(prof.modelModern, raw.vector);
-    logProb = 0.45 * logProb + 0.55 * modernProb;
+    logProb = 0.25 * logProb + 0.75 * modernProb;
   }
 
-  // Honest calibration floor: never drop below a small conservative range purely by deleting banned words
-  // (because token-level perplexity cannot be measured client-side)
-  let structuralPenalty = 0;
-  if (detectedLanguage === 'tr' && raw.map.makMekEndingPct >= 50) structuralPenalty += 12;
-  else if (detectedLanguage === 'tr' && raw.map.makMekEndingPct >= 35) structuralPenalty += 6;
-  if (raw.sentenceCount >= 4 && raw.map.sentenceLengthCV < 0.22) structuralPenalty += 10;
   if (raw.wordCount < 30) {
-    // Very short inputs are uncertain; pull slightly toward 50% instead of overclaiming 2%
+    // Very short inputs are uncertain; pull slightly toward 45% instead of overclaiming
     logProb = 0.55 * logProb + 0.45 * 0.45;
   }
 
   const logisticAiPct = Math.round(logProb * 100);
+  const structuralPenalty = computeStructuralAndPhrasePenalty({
+    lang: detectedLanguage,
+    wordCount: raw.wordCount,
+    sentenceCount: raw.sentenceCount,
+    sentenceLengthCV: raw.map.sentenceLengthCV,
+    makMekEndingPct: raw.map.makMekEndingPct,
+    findings,
+  });
   const estimatedAiSignalPct = Math.max(6, Math.min(97, Math.round(logisticAiPct + structuralPenalty)));
 
   const sourceOverlapPct =
@@ -667,6 +750,9 @@ export function buildDeterministicChangeNotes(params: {
   outputMetrics: StylometricMetrics;
   sourceRag?: RagAuditSnapshot;
   outputRag?: RagAuditSnapshot;
+  sourceNeural?: NeuralAuditSnapshot | null;
+  outputNeural?: NeuralAuditSnapshot | null;
+  generatorModel?: string;
   semanticDeAnchored: boolean;
   usedPersonalVoice: boolean;
 }): RewriteChangeNote[] {
@@ -678,23 +764,77 @@ export function buildDeterministicChangeNotes(params: {
     outputMetrics,
     sourceRag,
     outputRag,
+    sourceNeural,
+    outputNeural,
+    generatorModel,
     semanticDeAnchored,
     usedPersonalVoice,
   } = params;
 
   const notes: RewriteChangeNote[] = [];
 
-  if (sourceRag && outputRag) {
+  if (sourceNeural && outputNeural) {
+    const delta = outputNeural.aiPct - sourceNeural.aiPct;
+    const engineNames = outputNeural.engines.map((e) => e.label).join(' + ') || 'Neural Ensemble';
+    const srcBreakdown = sourceNeural.engines.map((e) => `${e.label} ${e.aiPct}%`).join(' · ');
+    const outBreakdown = outputNeural.engines.map((e) => `${e.label} ${e.aiPct}%`).join(' · ');
+    let reasonTr: string;
+    let reasonEn: string;
+    if (delta < 0) {
+      reasonTr = `${engineNames} nöral dedektör ortalaması ${Math.abs(delta)} puan düştü.`;
+      reasonEn = `${engineNames} neural detector ensemble dropped by ${Math.abs(delta)} points.`;
+    } else if (delta === 0) {
+      reasonTr = `${engineNames} nöral dedektör skoru %${outputNeural.aiPct} düzeyinde kaldı.`;
+      reasonEn = `${engineNames} neural detector ensemble stayed at ${outputNeural.aiPct}%.`;
+    } else {
+      reasonTr = `${engineNames} nöral dedektör skoru ${delta} puan yükseldi; "Derin" modunu, "Açık Model" seçeneğini veya kısa elle düzenlemeyi deneyebilirsiniz.`;
+      reasonEn = `${engineNames} neural detector ensemble rose by ${delta} points; try Deep mode, the Open Model engine, or a quick manual pass.`;
+    }
     notes.push({
-      originalSnippet: `${sourceRag.aiNeighborCount}/${sourceRag.k} AI corpus neighbors (${sourceRag.hybridAiPct}%)`,
-      revisedSnippet: `${outputRag.aiNeighborCount}/${outputRag.k} AI corpus neighbors (${outputRag.hybridAiPct}%)`,
-      reasonTr: outputRag.embeddingUsed
-        ? 'gemini-embedding-2 ve 20 boyutlu üslup vektörüyle yapılan en yakın komşu (RAG k-NN) denetiminde metnin komşuluk dağılımı güncellendi.'
-        : '20 boyutlu üslup vektörü ve TF-IDF ile yapılan RAG en yakın komşu denetiminde metnin dağılımı güncellendi.',
-      reasonEn: outputRag.embeddingUsed
-        ? 'Hybrid RAG k-NN audit (gemini-embedding-2 + 20-dim stylometry) shifted the passage away from the AI corpus neighborhood.'
-        : 'Hybrid RAG k-NN audit (20-dim stylometry + TF-IDF) shifted the passage away from the AI corpus neighborhood.',
+      originalSnippet: `${sourceNeural.aiPct}% (${srcBreakdown})`,
+      revisedSnippet: `${outputNeural.aiPct}% (${outBreakdown})`,
+      reasonTr,
+      reasonEn,
+      category: 'neural_detector',
+    });
+  } else if (sourceRag && outputRag) {
+    const delta = outputMetrics.estimatedAiSignalPct - sourceMetrics.estimatedAiSignalPct;
+    const methodTr = outputRag.embeddingUsed
+      ? 'gemini-embedding-2 ve 20 boyutlu üslup vektörüyle'
+      : '20 boyutlu üslup vektörü ve TF-IDF ile';
+    const methodEn = outputRag.embeddingUsed
+      ? 'gemini-embedding-2 + 20-dim stylometry'
+      : '20-dim stylometry + TF-IDF';
+
+    let reasonTr: string;
+    let reasonEn: string;
+    if (delta < 0) {
+      reasonTr = `${methodTr} yapılan yüzeysel RAG k-NN tahmini ${Math.abs(delta)} puan düştü.`;
+      reasonEn = `Surface RAG k-NN estimate (${methodEn}) dropped by ${Math.abs(delta)} points.`;
+    } else if (delta === 0) {
+      reasonTr = `${methodTr} yapılan yüzeysel RAG tahmini %${outputMetrics.estimatedAiSignalPct} düzeyinde kaldı.`;
+      reasonEn = `Surface RAG k-NN estimate (${methodEn}) stayed at ${outputMetrics.estimatedAiSignalPct}%.`;
+    } else {
+      reasonTr = `${methodTr} yapılan yüzeysel RAG tahmini ${delta} puan yükseldi.`;
+      reasonEn = `Surface RAG k-NN estimate (${methodEn}) rose by ${delta} points.`;
+    }
+
+    notes.push({
+      originalSnippet: `${sourceRag.aiNeighborCount}/${sourceRag.k} AI (${sourceMetrics.estimatedAiSignalPct}%)`,
+      revisedSnippet: `${outputRag.aiNeighborCount}/${outputRag.k} AI (${outputMetrics.estimatedAiSignalPct}%)`,
+      reasonTr,
+      reasonEn,
       category: 'rag_neighborhood',
+    });
+  }
+
+  if (generatorModel && generatorModel !== 'gemini') {
+    notes.push({
+      originalSnippet: lang === 'tr' ? 'Standart prompt yeniden yazımı' : 'Standard LLM prompt rewrite',
+      revisedSnippet: generatorModel,
+      reasonTr: 'Metin, token olasılık dağılımını doğal insan yazımına yaklaştırmak için özel eğitilmiş açık ağırlıklı modelle yeniden yazıldı.',
+      reasonEn: 'Draft was rewritten directly with a specialized fine-tuned open-weight humanizer model to shift underlying token probabilities.',
+      category: 'open_model',
     });
   }
 

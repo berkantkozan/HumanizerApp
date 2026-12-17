@@ -1,0 +1,37 @@
+name: Sync Hugging Face Space
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'hf-space/**'
+  workflow_dispatch:
+
+jobs:
+  sync-space:
+    if: ${{ vars.HF_SPACE_REPO != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Push hf-space/ to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret is not set; skipping automatic Hugging Face Space sync."
+            exit 0
+          fi
+          tmp_dir=$(mktemp -d)
+          cp -r hf-space/. "$tmp_dir/"
+          git -C "$tmp_dir" init -b main
+          git -C "$tmp_dir" config user.name "github-actions[bot]"
+          git -C "$tmp_dir" config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C "$tmp_dir" add .
+          git -C "$tmp_dir" commit -m "Sync Kalem Studio model service from GitHub"
+          git -C "$tmp_dir" remote add space "https://huggingface.co/spaces/${HF_SPACE_REPO}"
+          git -C "$tmp_dir" -c credential.helper='!f() { printf "username=hf\npassword=%s\n" "${HF_TOKEN}"; }; f' push --force space main

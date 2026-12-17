@@ -18,9 +18,12 @@ import { SAMPLE_PRESETS } from './lib/presets';
 import { splitParagraphs } from './shared/stylometry';
 import type {
   AppLanguage,
+  HumanizeEngine,
   HumanizeLanguage,
   HumanizeResponse,
   NavSection,
+  NeuralAuditSnapshot,
+  NeuralEngineCapabilities,
   PatternFinding,
   RagContextSummary,
   RewriteChangeNote,
@@ -72,6 +75,7 @@ export default function App() {
   const [humanizeLang, setHumanizeLang] = useState<HumanizeLanguage>('auto');
   const [register, setRegister] = useState<WritingRegister>('academic');
   const [depth, setDepth] = useState<RewriteDepth>('balanced');
+  const [engine, setEngine] = useState<HumanizeEngine>('hybrid');
   const [preserveCitations, setPreserveCitations] = useState<boolean>(true);
   const [userVoiceSample, setUserVoiceSample] = useState<string>(() => {
     try {
@@ -82,14 +86,19 @@ export default function App() {
   });
 
   const [isHumanizing, setIsHumanizing] = useState(false);
+  const [isScanningSource, setIsScanningSource] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
   const [rerollingParagraphIndex, setRerollingParagraphIndex] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [neuralCapabilities, setNeuralCapabilities] = useState<NeuralEngineCapabilities | null>(null);
 
   const [sourceMetricsOverride, setSourceMetricsOverride] = useState<StylometricMetrics | undefined>();
   const [outputMetricsOverride, setOutputMetricsOverride] = useState<StylometricMetrics | undefined>();
   const [sourceFindingsOverride, setSourceFindingsOverride] = useState<PatternFinding[] | undefined>();
   const [outputFindingsOverride, setOutputFindingsOverride] = useState<PatternFinding[] | undefined>();
+  const [sourceNeuralAudit, setSourceNeuralAudit] = useState<NeuralAuditSnapshot | undefined>();
+  const [outputNeuralAudit, setOutputNeuralAudit] = useState<NeuralAuditSnapshot | undefined>();
+  const [generatorModel, setGeneratorModel] = useState<string | undefined>();
   const [changeNotes, setChangeNotes] = useState<RewriteChangeNote[]>([]);
   const [ragContext, setRagContext] = useState<RagContextSummary | undefined>();
 
@@ -101,9 +110,23 @@ export default function App() {
   const [isSigningInDrive, setIsSigningInDrive] = useState(false);
   const [driveAuthNotice, setDriveAuthNotice] = useState<string | null>(null);
 
+  const refreshCapabilities = async (force = false) => {
+    try {
+      const res = await fetch(apiUrl(force ? '/api/health?force=1' : '/api/health'));
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) return;
+      const data = (await res.json()) as { neuralEngine?: NeuralEngineCapabilities };
+      if (data.neuralEngine) {
+        setNeuralCapabilities(data.neuralEngine);
+      }
+    } catch {
+      // Backend may be waking up or unreachable
+    }
+  };
+
   useEffect(() => {
-    // Pre-warm remote backend (e.g., Render free tier) so it wakes up before the user clicks Humanize
-    fetch(apiUrl('/api/health')).catch(() => {});
+    // Pre-warm remote backend (and trigger HF Space wake-up if configured)
+    refreshCapabilities(false);
 
     const unsubscribe = initDriveAuth(
       (signedInUser, accessToken) => {
@@ -166,6 +189,52 @@ export default function App() {
     }
   };
 
+  const handleScanSource = async () => {
+    if (!sourceText.trim()) return;
+    setIsScanningSource(true);
+    setErrorMsg(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(apiUrl('/api/analyze'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: sourceText,
+          language: humanizeLang,
+          register,
+        }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        throw new Error(
+          appLang === 'tr'
+            ? 'Tarama için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın.'
+            : 'Connect your live backend URL in the Open Source tab to scan text.'
+        );
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Analysis failed');
+      setSourceMetricsOverride(data.metrics as StylometricMetrics);
+      setSourceFindingsOverride(data.findings as PatternFinding[]);
+      setSourceNeuralAudit(data.neuralAudit as NeuralAuditSnapshot | undefined);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setErrorMsg(
+          appLang === 'tr'
+            ? 'Tarama zaman aşımına uğradı. Hugging Face Space uyanıyor olabilir; birazdan tekrar deneyin.'
+            : 'Scan timed out. Your Hugging Face Space may be waking up—please retry shortly.'
+        );
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while scanning.');
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      setIsScanningSource(false);
+    }
+  };
+
   const handleRunHumanize = async () => {
     if (!sourceText.trim()) return;
     setIsHumanizing(true);
@@ -174,10 +243,13 @@ export default function App() {
     setOutputMetricsOverride(undefined);
     setSourceFindingsOverride(undefined);
     setOutputFindingsOverride(undefined);
+    setSourceNeuralAudit(undefined);
+    setOutputNeuralAudit(undefined);
+    setGeneratorModel(undefined);
     setRagContext(undefined);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 90000);
+    const timeoutId = setTimeout(() => controller.abort(), engine === 'open' ? 180000 : 110000);
 
     try {
       const res = await fetch(apiUrl('/api/humanize'), {
@@ -189,6 +261,7 @@ export default function App() {
           language: humanizeLang,
           register,
           depth,
+          engine,
           preserveCitations,
           userVoiceSample: userVoiceSample.trim() || undefined,
         }),
@@ -211,6 +284,9 @@ export default function App() {
       setOutputMetricsOverride(typed.outputMetrics);
       setSourceFindingsOverride(typed.sourceFindings);
       setOutputFindingsOverride(typed.outputFindings);
+      setSourceNeuralAudit(typed.sourceNeuralAudit);
+      setOutputNeuralAudit(typed.outputNeuralAudit);
+      setGeneratorModel(typed.generatorModel);
       setChangeNotes(typed.changeNotes || []);
       setRagContext(typed.ragContext);
 
@@ -222,11 +298,15 @@ export default function App() {
         language: humanizeLang,
         register,
         depth,
+        engine: typed.engineUsed ?? engine,
         preserveCitations,
         sourceMetrics: typed.sourceMetrics,
         outputMetrics: typed.outputMetrics,
         sourceFindings: typed.sourceFindings,
         outputFindings: typed.outputFindings,
+        sourceNeuralAudit: typed.sourceNeuralAudit,
+        outputNeuralAudit: typed.outputNeuralAudit,
+        generatorModel: typed.generatorModel,
         changeNotes: typed.changeNotes,
         updatedAt: new Date().toISOString(),
       });
@@ -261,6 +341,7 @@ export default function App() {
           paragraph: target,
           language: humanizeLang === 'auto' ? undefined : humanizeLang,
           register,
+          engine,
           preserveCitations,
           userVoiceSample: userVoiceSample.trim() || undefined,
         }),
@@ -274,6 +355,7 @@ export default function App() {
       setHumanizedText(nextParagraphs.join('\n\n'));
       setOutputMetricsOverride(undefined);
       setOutputFindingsOverride(undefined);
+      setOutputNeuralAudit(undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to rewrite paragraph');
     } finally {
@@ -317,11 +399,15 @@ export default function App() {
     setHumanizeLang(session.language);
     setRegister(session.register);
     setDepth(session.depth);
+    if (session.engine) setEngine(session.engine);
     setPreserveCitations(session.preserveCitations);
     setSourceMetricsOverride(session.sourceMetrics);
     setOutputMetricsOverride(session.outputMetrics);
     setSourceFindingsOverride(session.sourceFindings);
     setOutputFindingsOverride(session.outputFindings);
+    setSourceNeuralAudit(session.sourceNeuralAudit);
+    setOutputNeuralAudit(session.outputNeuralAudit);
+    setGeneratorModel(session.generatorModel);
     setChangeNotes(session.changeNotes || []);
     setRagContext(session.ragContext);
     setActiveSection('studio');
@@ -402,12 +488,14 @@ export default function App() {
               setSourceText(val);
               setSourceMetricsOverride(undefined);
               setSourceFindingsOverride(undefined);
+              setSourceNeuralAudit(undefined);
             }}
             humanizedText={humanizedText}
             onChangeHumanizedText={(val) => {
               setHumanizedText(val);
               setOutputMetricsOverride(undefined);
               setOutputFindingsOverride(undefined);
+              setOutputNeuralAudit(undefined);
             }}
             humanizeLang={humanizeLang}
             onChangeHumanizeLang={setHumanizeLang}
@@ -415,11 +503,16 @@ export default function App() {
             onChangeRegister={setRegister}
             depth={depth}
             onChangeDepth={setDepth}
+            engine={engine}
+            onChangeEngine={setEngine}
+            neuralConfigured={Boolean(neuralCapabilities?.configured)}
             preserveCitations={preserveCitations}
             onChangePreserveCitations={setPreserveCitations}
             userVoiceSample={userVoiceSample}
             onChangeUserVoiceSample={handleChangeVoiceSample}
             isHumanizing={isHumanizing}
+            isScanningSource={isScanningSource}
+            onScanSource={handleScanSource}
             errorMsg={errorMsg}
             onRunHumanize={handleRunHumanize}
             onUploadFile={handleUploadFile}
@@ -428,10 +521,14 @@ export default function App() {
             outputMetricsOverride={outputMetricsOverride}
             sourceFindingsOverride={sourceFindingsOverride}
             outputFindingsOverride={outputFindingsOverride}
+            sourceNeuralAudit={sourceNeuralAudit}
+            outputNeuralAudit={outputNeuralAudit}
+            generatorModel={generatorModel}
             changeNotes={changeNotes}
             ragContext={ragContext}
             onRerollParagraph={handleRerollParagraph}
             rerollingParagraphIndex={rerollingParagraphIndex}
+            onOpenSetup={() => setActiveSection('opensource')}
             t={t}
           />
         )}
@@ -458,7 +555,12 @@ export default function App() {
         )}
 
         {activeSection === 'opensource' && (
-          <OpenSourceView appLang={appLang} t={t} />
+          <OpenSourceView
+            appLang={appLang}
+            neuralCapabilities={neuralCapabilities}
+            onRefreshCapabilities={() => refreshCapabilities(true)}
+            t={t}
+          />
         )}
       </main>
 

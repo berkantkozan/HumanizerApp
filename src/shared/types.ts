@@ -6,6 +6,8 @@ export type WritingRegister = 'academic' | 'editorial' | 'technical' | 'conversa
 
 export type RewriteDepth = 'light' | 'balanced' | 'deep';
 
+export type HumanizeEngine = 'hybrid' | 'open';
+
 export type OutputViewMode = 'clean' | 'diff' | 'audit' | 'rag';
 
 export type NavSection = 'studio' | 'documents' | 'extension' | 'opensource';
@@ -72,8 +74,41 @@ export interface StylometricMetrics {
   sourceOverlapPct?: number;
   logisticAiPct: number;
   estimatedAiSignalPct: number;
+  scoreSource?: 'neural' | 'rag' | 'stylometry';
   detectedLanguage: 'tr' | 'en';
   corpusDeltas?: CorpusDimensionDelta[];
+}
+
+export interface NeuralEngineScore {
+  id: string;
+  label: string;
+  aiPct: number;
+  weight: number;
+  latencyMs: number;
+}
+
+export interface NeuralParagraphScore {
+  index: number;
+  aiPct: number;
+  verdict: 'clean' | 'mixed' | 'ai';
+}
+
+export interface NeuralAuditSnapshot {
+  aiPct: number;
+  verdict: 'clean' | 'mixed' | 'ai';
+  engines: NeuralEngineScore[];
+  paragraphs?: NeuralParagraphScore[];
+  totalLatencyMs: number;
+}
+
+export interface NeuralEngineCapabilities {
+  configured: boolean;
+  available: boolean;
+  warmingUp?: boolean;
+  detectorsLoaded: string[];
+  detectorsEnabled: string[];
+  humanizersEnabled: string[];
+  humanizersLoaded: string[];
 }
 
 export interface RagRetrievedExample {
@@ -154,6 +189,11 @@ export interface HumanizeResponse {
   outputFindings: PatternFinding[];
   changeNotes: RewriteChangeNote[];
   ragContext?: RagContextSummary;
+  detectorMode?: 'neural' | 'heuristic';
+  engineUsed?: HumanizeEngine;
+  generatorModel?: string;
+  sourceNeuralAudit?: NeuralAuditSnapshot;
+  outputNeuralAudit?: NeuralAuditSnapshot;
 }
 
 export interface StudioSession {
@@ -164,6 +204,7 @@ export interface StudioSession {
   language: HumanizeLanguage;
   register: WritingRegister;
   depth: RewriteDepth;
+  engine?: HumanizeEngine;
   preserveCitations: boolean;
   sourceMetrics?: StylometricMetrics;
   outputMetrics?: StylometricMetrics;
@@ -171,6 +212,9 @@ export interface StudioSession {
   sourceFindings?: PatternFinding[];
   outputFindings?: PatternFinding[];
   ragContext?: RagContextSummary;
+  sourceNeuralAudit?: NeuralAuditSnapshot;
+  outputNeuralAudit?: NeuralAuditSnapshot;
+  generatorModel?: string;
   updatedAt: string;
   sourceFileName?: string;
 }

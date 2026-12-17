@@ -26,6 +26,8 @@ export function getGeminiClient(): GoogleGenAI {
 function isTransientOrTimeoutError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return (
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('503') ||
     msg.includes('504') ||
     msg.includes('UNAVAILABLE') ||
@@ -100,13 +102,13 @@ export async function createInteractionWithFallback(params: ResilientInteraction
     try {
       return await withTimeout(
         ai.interactions.create(buildPayload('gemini-4-hydrogen') as never),
-        18000
+        28000
       );
     } catch (err) {
       if (!isTransientOrTimeoutError(err)) {
         throw err;
       }
-      primaryModelCooldownUntil = Date.now() + 2 * 60 * 1000;
+      primaryModelCooldownUntil = Date.now() + 60 * 1000;
     }
   }
 

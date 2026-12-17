@@ -43,6 +43,18 @@ This repository includes a `render.yaml` Blueprint pre-configured for Render's *
 3. Add environment variable `GEMINI_API_KEY` with your free-tier key.
 4. Once deployed, copy your `https://<your-app>.onrender.com` URL and either set `VITE_API_BASE_URL` in GitHub Repository Variables (for `gh-pages`) or paste it into the app's **Open Source** tab.
 
+## Free Neural Detectors & Open-Weight Humanizers (Hugging Face Spaces, 16 GB RAM)
+
+Because Render Free only provides 512 MB RAM, `/hf-space` ships a ready-to-deploy FastAPI microservice for **Hugging Face Spaces (CPU Basic — free, 2 vCPU, 16 GB RAM, no credit card)** integrating five ungated MIT / Apache-2.0 models:
+
+- **Detectors:** `sloptotal/multilingual-fast-ai-detector` (MIT, EN+TR INT8 ONNX), `desklib/ai-text-detector-v1.01` (MIT, EN DeBERTa-v3-large), `ads2009/turkish-ai-text-detector-convbert-last` (Apache-2.0, TR ConvBERTurk).
+- **Open-Weight Humanizers (lazy-loaded):** `ekremcet/humanizer-tr` (Apache-2.0, TR Qwen3-1.7B ONNX) and `mradermacher/authormist-originality-GGUF` (MIT, EN Qwen2.5-3B RL GGUF).
+
+Setup:
+1. Create a blank **Docker** Space at [huggingface.co/new-space](https://huggingface.co/new-space) with **CPU basic (FREE)** hardware.
+2. Upload the 4 files from `/hf-space` (or download them as a zip from the app's **Open Source** tab, or configure `HF_SPACE_REPO` variable + `HF_TOKEN` secret for `.github/workflows/sync-hf-space.yml`).
+3. Add `HF_SPACE_URL` (e.g., `https://<user>-<space>.hf.space`) — and optionally `HF_SPACE_TOKEN` matching `SPACE_API_KEY` — to your Render backend environment variables.
+
 ## License
 
 MIT License — see [LICENSE](./LICENSE).
