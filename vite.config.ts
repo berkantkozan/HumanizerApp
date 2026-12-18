@@ -25,6 +25,10 @@ export default defineConfig(({ command }) => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const distAiStudio = path.join(distDir, 'assets', 'aistudio');
+          if (fs.existsSync(distAiStudio)) {
+            fs.rmSync(distAiStudio, {recursive: true, force: true});
+          }
           const indexHtml = path.join(distDir, 'index.html');
           if (fs.existsSync(indexHtml)) {
             fs.copyFileSync(indexHtml, path.join(distDir, '404.html'));

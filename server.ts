@@ -69,7 +69,7 @@ function extractApiErrorMessage(err: unknown): { status: number; message: string
     return {
       status: 400,
       message:
-        'Open-weight model mode requires a Hugging Face Space URL (HF_SPACE_URL). Follow the free 3-step setup in the Open Source tab, or switch to Hybrid mode.',
+        'No server-side open-weight model (HF_SPACE_URL) is configured. Download a free in-browser ONNX model from the Browser Models panel, or switch to Hybrid mode.',
     };
   }
   if (msg.includes('HF_SPACE_TEXT_TOO_LONG')) {
@@ -116,6 +116,7 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -419,6 +420,10 @@ async function startServer() {
       const { status, message } = extractApiErrorMessage(err);
       res.status(status).json({ error: message });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (!isProduction) {

@@ -1,0 +1,124 @@
+name: Deploy to Hugging Face Static Space
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - 'hf-space/**'
+      - 'extension/**'
+      - 'scripts/**'
+      - 'README.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.github/workflows/deploy-gh-pages.yml'
+      - '.github/workflows/sync-hf-space.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: hf-static-space-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy-static-space:
+    if: ${{ vars.HF_STATIC_SPACE_REPO != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Hugging Face token & target SDK
+        id: check
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_STATIC_SPACE_REPO: ${{ vars.HF_STATIC_SPACE_REPO }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret is not set; skipping Hugging Face Static Space deploy."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$HF_STATIC_SPACE_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid Space repo format: $HF_STATIC_SPACE_REPO"
+            exit 1
+          fi
+          rc=0
+          python3 - <<'PY' || rc=$?
+          import json, os, sys, urllib.error, urllib.request
+          repo = os.environ["HF_STATIC_SPACE_REPO"]
+          token = os.environ["HF_TOKEN"]
+          url = f"https://huggingface.co/api/spaces/{repo}"
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              print(f"Could not verify Space '{repo}' (HTTP {e.code}); aborting.", file=sys.stderr)
+              sys.exit(1)
+          except Exception as e:
+              print(f"Could not verify Space '{repo}': {e}; aborting.", file=sys.stderr)
+              sys.exit(1)
+          sdk = data.get("sdk")
+          if sdk != "static":
+              print(f"Space '{repo}' uses sdk='{sdk}', not 'static'. Skipping to avoid overwriting a non-static Space.")
+              sys.exit(42)
+          print(f"Verified Space '{repo}' uses sdk='static'.")
+          PY
+          if [ "$rc" -eq 42 ]; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.check.outputs.proceed == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.check.outputs.proceed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        if: steps.check.outputs.proceed == 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
+
+      - name: Build static bundle
+        if: steps.check.outputs.proceed == 'true'
+        env:
+          VITE_BASE_PATH: ./
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://humanizerapp-i4hz.onrender.com' }}
+        run: npm run build
+
+      - name: Upload bundle to Hugging Face Static Space
+        if: steps.check.outputs.proceed == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_STATIC_SPACE_REPO: ${{ vars.HF_STATIC_SPACE_REPO }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --no-cache-dir "huggingface_hub>=0.26.0"
+          stage_dir=$(mktemp -d)
+          cp -r dist/. "$stage_dir/"
+          rm -rf "$stage_dir/404.html" "$stage_dir/.nojekyll" "$stage_dir/assets/aistudio"
+          cp .github/hf-static-space-readme.md "$stage_dir/README.md"
+          STAGE_DIR="$stage_dir" python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path=os.environ["STAGE_DIR"],
+              repo_id=os.environ["HF_STATIC_SPACE_REPO"],
+              repo_type="space",
+              commit_message="Deploy Kalem Studio static build from GitHub",
+              delete_patterns=["assets/*", "style.css"],
+          )
+          print(f"Uploaded static build to {os.environ['HF_STATIC_SPACE_REPO']}.")
+          PY

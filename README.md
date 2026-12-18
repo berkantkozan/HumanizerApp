@@ -36,12 +36,21 @@ This repository includes a `render.yaml` Blueprint pre-configured for Render's *
 
 1. Create a free-tier Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 2. In Render, click **New → Blueprint** (or **New → Web Service**), connect your GitHub repository, and select the **Free** plan.
-   - If configuring manually:
-     - **Build Command**: `npm install --include=dev && npm run build`
-     - **Start Command**: `NODE_ENV=production npx tsx server.ts`
+   - If configuring manually (requires **Node >= 22.18**):
+     - **Build Command**: `npm install --legacy-peer-deps --no-audit --no-fund && npm run build`
+     - **Start Command**: `NODE_ENV=production node server.ts`
      - **Health Check Path**: `/api/health`
 3. Add environment variable `GEMINI_API_KEY` with your free-tier key.
-4. Once deployed, copy your `https://<your-app>.onrender.com` URL and either set `VITE_API_BASE_URL` in GitHub Repository Variables (for `gh-pages`) or paste it into the app's **Open Source** tab.
+4. Once deployed, copy your `https://<your-app>.onrender.com` URL and either set `VITE_API_BASE_URL` in GitHub Repository Variables (for `gh-pages` and Hugging Face Static Space) or paste it into the app's **Open Source** tab.
+
+## Free Hugging Face Static Space Auto-Sync
+
+To keep a free **Hugging Face Static Space** (such as `berkantkozan/kalem-studio`) updated automatically on every push to `main` via `.github/workflows/deploy-hf-static.yml`:
+
+1. Create a **Write** access token on Hugging Face and add it to GitHub **Settings → Secrets and variables → Actions → Secrets** as `HF_TOKEN`.
+2. In **Variables**, set `HF_STATIC_SPACE_REPO` to `<username>/<space-name>` (e.g., `berkantkozan/kalem-studio`).
+
+The workflow verifies the target Space uses `sdk: static` before uploading `dist/` via `huggingface_hub` (with automatic LFS/Xet support for the WASM binary) and preserves `.gitattributes`.
 
 ## Free In-Browser Neural Detectors & Open-Weight Humanizers (WebGPU / WASM)
 
@@ -60,7 +69,7 @@ Because Render Free only provides 512 MB RAM—and Hugging Face now requires **P
 - **Open-Weight Humanizers (lazy-loaded):** `ekremcet/humanizer-tr` (Apache-2.0, TR Qwen3-1.7B ONNX) and `mradermacher/authormist-originality-GGUF` (MIT, EN Qwen2.5-3B RL GGUF).
 
 Setup:
-1. Build and run the 4 files from `/hf-space` on any 16 GB+ RAM Docker host (`docker build -t kalem-models . && docker run -p 7860:7860 kalem-models`), or deploy to a **Hugging Face PRO** Docker Space (via `.zip` download in the **Open Source** tab or `.github/workflows/sync-hf-space.yml`).
+1. Build and run the 4 files from `/hf-space` on any 16 GB+ RAM Docker host (`docker build -t kalem-models . && docker run -p 7860:7860 kalem-models`), or deploy to a **Hugging Face PRO** Docker Space (via `.zip` download in the **Open Source** tab or `.github/workflows/sync-hf-space.yml` using GitHub Variable `HF_DOCKER_SPACE_REPO` — guarded so it skips non-Docker Spaces).
 2. Add `HF_SPACE_URL` — and optionally `HF_SPACE_TOKEN` matching `SPACE_API_KEY` — to your Render backend environment variables.
 
 ## License

@@ -1,6 +1,6 @@
 import { Check, Code2, Cpu, Database, Download, Globe, Layers, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiUrl, getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
+import { apiUrl, getApiBaseUrl, getStoredApiBaseUrl, setStoredApiBaseUrl } from '../lib/api';
 import { BROWSER_MODEL_SPECS } from '../lib/browserNeuralConfig';
 import type { Translations } from '../lib/i18n';
 import { CORPUS_META, CORPUS_SOURCES, EMPIRICAL_PROFILES } from '../shared/corpusProfiles';
@@ -120,7 +120,10 @@ export function OpenSourceView({
   };
 
   const handleTestConnection = async () => {
-    const base = backendUrl.trim().replace(/\/+$/, '');
+    const base =
+      backendUrl.trim().replace(/\/+$/, '') ||
+      getApiBaseUrl() ||
+      (typeof window !== 'undefined' ? window.location.origin : '');
     if (!base) return;
     setTestStatus('testing');
     setTestNeuralNote(null);
@@ -978,13 +981,13 @@ export function OpenSourceView({
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-semibold text-[#18181B] dark:text-[#F4F4F0]">
               {appLang === 'tr'
-                ? 'GitHub Pages (gh-pages) Yayınlama ve Sunucu Bağlantısı'
-                : 'GitHub Pages (gh-pages) Deployment & Backend Connection'}
+                ? 'Statik Yayınlama (GitHub Pages / HF Space) ve Sunucu Bağlantısı'
+                : 'Static Hosting (GitHub Pages / HF Space) & Backend Connection'}
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
               {appLang === 'tr'
-                ? 'Arayüzü doğrudan gh-pages dalında statik olarak yayınlayabilirsiniz. Statik sayfadan Style-RAG motoruna ve PDF/DOCX dönüştürücüye bağlanmak için çalışan sunucu adresinizi aşağıya girebilirsiniz.'
-                : 'Deploy the frontend to your gh-pages branch via npm run deploy or the included GitHub Actions workflow. When running on github.io, enter your live backend server URL below to route Style-RAG humanization and document exports.'}
+                ? 'Arayüz GitHub Pages ve Hugging Face Static Space üzerinde statik olarak yayınlanır ve varsayılan Render sunucusuna bağlanır. Kendi sunucunuzu kullanmak için adresini aşağıya girebilirsiniz.'
+                : 'The frontend deploys statically to GitHub Pages and Hugging Face Static Spaces and connects to the default Render backend automatically. Enter a custom backend URL below to override it.'}
             </p>
 
             <pre className="mt-4 overflow-x-auto rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] p-3.5 font-mono-tabular text-xs text-[#18181B] dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#E4E4E7]">
@@ -999,14 +1002,14 @@ export function OpenSourceView({
                   setBackendUrl(e.target.value);
                   setTestStatus('idle');
                 }}
-                placeholder="https://humanizerapp-i4hz.onrender.com"
+                placeholder={getApiBaseUrl() || 'https://humanizerapp-i4hz.onrender.com'}
                 aria-label="Backend server URL"
                 className="flex-1 rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] px-3.5 py-2 text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none dark:border-[#27272A] dark:bg-[#0D0D0F] dark:text-[#F4F4F0] dark:focus:border-[#3B82F6]"
               />
               <button
                 type="button"
                 onClick={handleTestConnection}
-                disabled={!backendUrl.trim() || testStatus === 'testing'}
+                disabled={testStatus === 'testing'}
                 className="inline-flex items-center justify-center rounded-lg border border-[#E4E4DF] px-4 py-2 text-sm font-medium text-[#18181B] transition-colors hover:bg-[#F8F8F6] disabled:opacity-45 cursor-pointer dark:border-[#27272A] dark:text-[#F4F4F0] dark:hover:bg-[#1E1E24]"
               >
                 {testStatus === 'testing'

@@ -1,4 +1,4 @@
-name: Sync Hugging Face Space
+name: Sync Optional Docker HF Space
 
 on:
   push:
@@ -9,25 +9,68 @@ on:
       - 'hf-space/**'
   workflow_dispatch:
 
+concurrency:
+  group: hf-docker-space-sync
+  cancel-in-progress: true
+
 jobs:
   sync-space:
-    if: ${{ vars.HF_SPACE_REPO != '' }}
+    if: ${{ (vars.HF_DOCKER_SPACE_REPO || vars.HF_SPACE_REPO) != '' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Push hf-space/ to Hugging Face Space
+      - name: Push hf-space/ to Docker Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO }}
+          HF_SPACE_REPO: ${{ vars.HF_DOCKER_SPACE_REPO || vars.HF_SPACE_REPO }}
         run: |
+          set -euo pipefail
           if [ -z "$HF_TOKEN" ]; then
-            echo "HF_TOKEN secret is not set; skipping automatic Hugging Face Space sync."
+            echo "HF_TOKEN secret is not set; skipping Docker Hugging Face Space sync."
             exit 0
           fi
+          if ! [[ "$HF_SPACE_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid Space repo format: $HF_SPACE_REPO"
+            exit 1
+          fi
+
+          # Never overwrite a Static Space (e.g., berkantkozan/kalem-studio) with Docker backend files.
+          rc=0
+          python3 - <<'PY' || rc=$?
+          import json, os, sys, urllib.error, urllib.request
+          repo = os.environ["HF_SPACE_REPO"]
+          token = os.environ["HF_TOKEN"]
+          url = f"https://huggingface.co/api/spaces/{repo}"
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              print(f"Could not verify Space '{repo}' (HTTP {e.code}); aborting before push.", file=sys.stderr)
+              sys.exit(1)
+          except Exception as e:
+              print(f"Could not verify Space '{repo}': {e}; aborting before push.", file=sys.stderr)
+              sys.exit(1)
+          sdk = data.get("sdk")
+          if sdk != "docker":
+              print(f"Space '{repo}' uses sdk='{sdk}', not 'docker'. Skipping Docker sync to avoid overwriting it.")
+              sys.exit(42)
+          print(f"Verified Space '{repo}' uses sdk='docker'.")
+          PY
+          if [ "$rc" -eq 42 ]; then
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
+
           tmp_dir=$(mktemp -d)
-          cp -r hf-space/. "$tmp_dir/"
+          for f in Dockerfile requirements.txt app.py README.md; do
+            if [ -f "hf-space/$f" ]; then
+              cp "hf-space/$f" "$tmp_dir/$f"
+            fi
+          done
           git -C "$tmp_dir" init -b main
           git -C "$tmp_dir" config user.name "github-actions[bot]"
           git -C "$tmp_dir" config user.email "github-actions[bot]@users.noreply.github.com"
@@ -35,3 +78,4 @@ jobs:
           git -C "$tmp_dir" commit -m "Sync Kalem Studio model service from GitHub"
           git -C "$tmp_dir" remote add space "https://huggingface.co/spaces/${HF_SPACE_REPO}"
           git -C "$tmp_dir" -c credential.helper='!f() { printf "username=hf\npassword=%s\n" "${HF_TOKEN}"; }; f' push --force space main
+

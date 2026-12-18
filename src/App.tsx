@@ -683,6 +683,13 @@ export default function App() {
 
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
+        if (res.status >= 500) {
+          throw new Error(
+            appLang === 'tr'
+              ? `Sunucu geçici olarak yanıt veremedi (HTTP ${res.status}). Render ücretsiz planı uyku modundan uyanıyor olabilir (30–60 sn); lütfen birazdan tekrar deneyin.`
+              : `Backend server returned HTTP ${res.status}. On Render Free tier it may be waking from sleep (30–60s); please try again shortly.`
+          );
+        }
         throw new Error(
           appLang === 'tr'
             ? 'Statik sunucuda Hibrit motor için Açık Kaynak sekmesinden canlı sunucu adresini bağlayın veya Açık Model ile tarayıcınızda çalıştırın.'
@@ -1007,12 +1014,22 @@ export default function App() {
         setDriveUser(res.user);
         setDriveToken(res.accessToken);
       }
-    } catch {
-      setDriveAuthNotice(
-        appLang === 'tr'
-          ? 'Google oturumu iptal edildi veya açılır pencere engellendi.'
-          : 'Google sign-in was cancelled or blocked. Please allow pop-ups and try again.'
-      );
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setDriveAuthNotice(
+          appLang === 'tr'
+            ? `Bu alan adı (${host}) Firebase Auth yetkili alan adlarında tanımlı değil. Google Drive dışa aktarımı için bu adresi Firebase konsolundan ekleyebilir veya uygulamayı yetkili adresten açabilirsiniz.`
+            : `This domain (${host}) is not listed in Firebase Auth authorized domains. Add it in Firebase Console or open the app from an authorized host to use Google Drive export.`
+        );
+      } else {
+        setDriveAuthNotice(
+          appLang === 'tr'
+            ? 'Google oturumu iptal edildi veya açılır pencere engellendi.'
+            : 'Google sign-in was cancelled or blocked. Please allow pop-ups and try again.'
+        );
+      }
     } finally {
       setIsSigningInDrive(false);
     }

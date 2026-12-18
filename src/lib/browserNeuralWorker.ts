@@ -34,7 +34,7 @@ const THREAD_COUNT = workerSelf.crossOriginIsolated
   : 1;
 
 tfEnv.allowLocalModels = false;
-tfEnv.useBrowserCache = true;
+tfEnv.useBrowserCache = typeof caches !== 'undefined';
 const tfOnnx = (tfEnv.backends as { onnx?: { wasm?: { numThreads?: number } } } | undefined)?.onnx;
 if (tfOnnx?.wasm) {
   tfOnnx.wasm.numThreads = THREAD_COUNT;
