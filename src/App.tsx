@@ -18,6 +18,7 @@ import {
   humanizeWithBrowserModel,
   loadBrowserModel,
   subscribeModelProgress,
+  subscribeWorkerEvicted,
   unloadBrowserModel,
 } from './lib/browserNeuralClient';
 import {
@@ -26,6 +27,8 @@ import {
   clearAllBrowserModelCaches,
   createInitialBrowserModelStates,
   deleteBrowserModelFromCache,
+  formatBrowserModelError,
+  getModelSpec,
   inspectCachedBrowserModels,
 } from './lib/browserNeuralConfig';
 import { TRANSLATIONS } from './lib/i18n';
@@ -121,6 +124,7 @@ export default function App() {
     createInitialBrowserModelStates()
   );
   const browserModelsRef = useRef<Record<BrowserModelId, BrowserModelState>>(browserModels);
+  const activeBrowserLoadRef = useRef<BrowserModelId | null>(null);
   const [hasWebGpu, setHasWebGpu] = useState<boolean | null>(null);
   const [isBrowserModelsOpen, setIsBrowserModelsOpen] = useState(false);
   const [autoBrowserDetect, setAutoBrowserDetect] = useState<boolean>(() => {
@@ -137,11 +141,9 @@ export default function App() {
       prev: Record<BrowserModelId, BrowserModelState>
     ) => Record<BrowserModelId, BrowserModelState>
   ) => {
-    setBrowserModels((prev) => {
-      const next = updater(prev);
-      browserModelsRef.current = next;
-      return next;
-    });
+    const next = updater(browserModelsRef.current);
+    browserModelsRef.current = next;
+    setBrowserModels(next);
   };
 
   const [sourceMetricsOverride, setSourceMetricsOverride] = useState<StylometricMetrics | undefined>();
@@ -187,7 +189,7 @@ export default function App() {
         const next = { ...prev };
         for (const spec of BROWSER_MODEL_SPECS) {
           if (cached[spec.id] && next[spec.id].status === 'idle') {
-            next[spec.id] = { status: 'cached', progress: 100 };
+            next[spec.id] = { status: 'cached', progress: 100, cached: true };
           }
         }
         return next;
@@ -195,18 +197,36 @@ export default function App() {
     });
 
     const unsubProgress = subscribeModelProgress((ev) => {
-      updateBrowserModels((prev) => ({
-        ...prev,
-        [ev.modelId]: {
-          ...prev[ev.modelId],
-          status: 'loading',
-          progress: ev.progress,
-          loadedMb: ev.loadedMb,
-          totalMb: ev.totalMb,
-          file: ev.file,
-          error: undefined,
-        },
-      }));
+      updateBrowserModels((prev) => {
+        if (prev[ev.modelId].status !== 'loading') return prev;
+        return {
+          ...prev,
+          [ev.modelId]: {
+            ...prev[ev.modelId],
+            status: 'loading',
+            progress: ev.progress,
+            loadedMb: ev.loadedMb,
+            totalMb: ev.totalMb,
+            file: ev.file,
+            error: undefined,
+          },
+        };
+      });
+    });
+
+    const unsubEvicted = subscribeWorkerEvicted((modelId) => {
+      inspectCachedBrowserModels().then((cached) => {
+        updateBrowserModels((prev) => {
+          const cur = prev[modelId];
+          if (cur.status === 'loading') return prev;
+          return {
+            ...prev,
+            [modelId]: cached[modelId]
+              ? { status: 'cached', progress: 100, cached: true }
+              : { status: 'idle', progress: 0, cached: false },
+          };
+        });
+      });
     });
 
     const unsubscribe = initDriveAuth(
@@ -221,6 +241,7 @@ export default function App() {
     );
     return () => {
       unsubProgress();
+      unsubEvicted();
       unsubscribe();
     };
   }, []);
@@ -293,41 +314,88 @@ export default function App() {
     }, 60);
   };
 
+  const handleUnloadBrowserModel = async (id: BrowserModelId) => {
+    if (activeBrowserLoadRef.current === id) return;
+    await unloadBrowserModel(id).catch(() => {});
+    const cachedMap = await inspectCachedBrowserModels();
+    updateBrowserModels((prev) => ({
+      ...prev,
+      [id]: cachedMap[id]
+        ? { status: 'cached', progress: 100, cached: true }
+        : { status: 'idle', progress: 0, cached: false },
+    }));
+  };
+
   const handleLoadBrowserModel = async (id: BrowserModelId): Promise<boolean> => {
     const current = browserModelsRef.current[id];
     if (current.status === 'ready') return true;
-    const wasCached = current.status === 'cached';
+    // Serialize loads so two heavy ONNX downloads/WASM heaps never compete for RAM.
+    if (activeBrowserLoadRef.current !== null) return false;
+
+    activeBrowserLoadRef.current = id;
+    const wasCached = current.status === 'cached' || Boolean(current.cached);
     updateBrowserModels((prev) => ({
       ...prev,
-      [id]: { status: 'loading', progress: wasCached ? 12 : 0, error: undefined },
+      [id]: { status: 'loading', progress: wasCached ? 12 : 0, cached: wasCached, error: undefined },
     }));
+
     try {
+      // Keep detectors (sloptotal + tmr) mutually exclusive with humanizers (hip-en / ekrem-tr)
+      // in RAM; their cached weights stay on disk so swapping back never re-downloads.
+      const targetSpec = getModelSpec(id);
+      const toEvict = BROWSER_MODEL_SPECS.filter((s) => {
+        if (s.id === id) return false;
+        if (browserModelsRef.current[s.id].status !== 'ready') return false;
+        return targetSpec.role === 'humanizer' ? true : s.role === 'humanizer';
+      }).map((s) => s.id);
+
+      if (toEvict.length > 0) {
+        await Promise.allSettled(toEvict.map((eid) => unloadBrowserModel(eid)));
+        const cachedBefore = await inspectCachedBrowserModels();
+        updateBrowserModels((prev) => {
+          const next = { ...prev };
+          for (const eid of toEvict) {
+            next[eid] = cachedBefore[eid]
+              ? { status: 'cached', progress: 100, cached: true }
+              : { status: 'idle', progress: 0, cached: false };
+          }
+          return next;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+
       const res = await loadBrowserModel(id);
+      const cachedAfter = await inspectCachedBrowserModels();
       updateBrowserModels((prev) => ({
         ...prev,
-        [id]: { status: 'ready', progress: 100, backend: res.backend },
+        [id]: { status: 'ready', progress: 100, backend: res.backend, cached: cachedAfter[id] },
       }));
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Model load failed.';
+      const cachedAfter = await inspectCachedBrowserModels();
       updateBrowserModels((prev) => ({
         ...prev,
-        [id]: { status: 'error', progress: 0, error: message },
+        [id]: { status: 'error', progress: 0, error: message, cached: cachedAfter[id] },
       }));
       return false;
+    } finally {
+      activeBrowserLoadRef.current = null;
     }
   };
 
   const handleDeleteBrowserModel = async (id: BrowserModelId) => {
+    if (activeBrowserLoadRef.current !== null) return;
     await unloadBrowserModel(id).catch(() => {});
     await deleteBrowserModelFromCache(id);
     updateBrowserModels((prev) => ({
       ...prev,
-      [id]: { status: 'idle', progress: 0 },
+      [id]: { status: 'idle', progress: 0, cached: false },
     }));
   };
 
   const handleClearAllBrowserModels = async () => {
+    if (activeBrowserLoadRef.current !== null) return;
     await Promise.allSettled(BROWSER_MODEL_SPECS.map((s) => unloadBrowserModel(s.id)));
     await clearAllBrowserModelCaches();
     const fresh = createInitialBrowserModelStates();
@@ -407,7 +475,8 @@ export default function App() {
             : 'Scan timed out. The server may be waking up—please retry shortly.'
         );
       } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while scanning.');
+        const raw = err instanceof Error ? err.message : 'Unexpected error while scanning.';
+        setErrorMsg(formatBrowserModelError(raw, appLang) || raw);
       }
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -450,6 +519,43 @@ export default function App() {
           );
         }
 
+        // Scan source text with any already-cached/ready detector BEFORE loading the
+        // humanizer so a large generator (e.g. 1.52 GB Humanizer TR) never shares RAM with detectors.
+        let srcNeural: NeuralAuditSnapshot | undefined;
+        let hasDetector = false;
+        if (autoBrowserDetect) {
+          const detectorIds: BrowserModelId[] = targetLang === 'en' ? ['sloptotal', 'tmr'] : ['sloptotal'];
+          const anyDetectorAvailable = detectorIds.some((did) => {
+            const st = browserModelsRef.current[did].status;
+            return st === 'ready' || st === 'cached';
+          });
+          if (anyDetectorAvailable) {
+            setHumanizeStageNote(
+              appLang === 'tr'
+                ? 'Önbellekteki tarayıcı dedektörü hazırlanıyor...'
+                : 'Preparing cached in-browser detectors...'
+            );
+            hasDetector = await ensureBrowserDetectorsForLang(targetLang);
+            if (hasDetector) {
+              setHumanizeStageNote(
+                appLang === 'tr'
+                  ? 'Kaynak metin tarayıcı dedektörüyle taranıyor...'
+                  : 'Scanning source text with in-browser detector...'
+              );
+              try {
+                srcNeural = await detectWithBrowserModels({
+                  text: sourceText,
+                  lang: targetLang,
+                  includeParagraphs: true,
+                });
+              } catch {
+                srcNeural = undefined;
+                hasDetector = false;
+              }
+            }
+          }
+        }
+
         if (browserModelsRef.current[browserHumanizerId].status !== 'ready') {
           setIsBrowserModelsOpen(true);
           setHumanizeStageNote(
@@ -461,43 +567,11 @@ export default function App() {
           if (!loaded) {
             const rawErr = browserModelsRef.current[browserHumanizerId].error || '';
             throw new Error(
-              rawErr.includes('WEBGPU_REQUIRED')
-                ? appLang === 'tr'
-                  ? 'Bu model için WebGPU destekli tarayıcı (Chrome veya Edge) gerekir.'
-                  : 'This model requires a WebGPU-capable browser (Chrome or Edge).'
-                : rawErr ||
-                    (appLang === 'tr'
-                      ? 'Tarayıcı modeli indirilemedi veya yüklenemedi.'
-                      : 'Could not download or initialize the browser model.')
+              formatBrowserModelError(rawErr, appLang, browserHumanizerId) ||
+                (appLang === 'tr'
+                  ? 'Tarayıcı modeli indirilemedi veya yüklenemedi.'
+                  : 'Could not download or initialize the browser model.')
             );
-          }
-        }
-
-        let srcNeural: NeuralAuditSnapshot | undefined;
-        let hasDetector = false;
-        if (autoBrowserDetect) {
-          setHumanizeStageNote(
-            appLang === 'tr'
-              ? 'Önbellekteki tarayıcı dedektörü kontrol ediliyor...'
-              : 'Checking cached in-browser detectors...'
-          );
-          hasDetector = await ensureBrowserDetectorsForLang(targetLang);
-          if (hasDetector) {
-            setHumanizeStageNote(
-              appLang === 'tr'
-                ? 'Kaynak metin tarayıcı dedektörüyle taranıyor...'
-                : 'Scanning source text with in-browser detector...'
-            );
-            try {
-              srcNeural = await detectWithBrowserModels({
-                text: sourceText,
-                lang: targetLang,
-                includeParagraphs: true,
-              });
-            } catch {
-              srcNeural = undefined;
-              hasDetector = false;
-            }
           }
         }
 
@@ -506,16 +580,22 @@ export default function App() {
             ? 'Açık ağırlıklı model tarayıcınızda yeniden yazıyor...'
             : 'Open-weight model is rewriting inside your browser...'
         );
-        const gen = await humanizeWithBrowserModel(
-          { text: sourceText, lang: targetLang, depth },
-          ({ chunkIndex, totalChunks }) => {
-            setHumanizeStageNote(
-              appLang === 'tr'
-                ? `Tarayıcı modeli yeniden yazıyor (${chunkIndex}/${totalChunks})...`
-                : `Rewriting in browser (${chunkIndex}/${totalChunks})...`
-            );
-          }
-        );
+        let gen: { text: string; model: string; chunksProcessed: number; latencyMs: number };
+        try {
+          gen = await humanizeWithBrowserModel(
+            { text: sourceText, lang: targetLang, depth },
+            ({ chunkIndex, totalChunks }) => {
+              setHumanizeStageNote(
+                appLang === 'tr'
+                  ? `Tarayıcı modeli yeniden yazıyor (${chunkIndex}/${totalChunks})...`
+                  : `Rewriting in browser (${chunkIndex}/${totalChunks})...`
+              );
+            }
+          );
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err);
+          throw new Error(formatBrowserModelError(raw, appLang, browserHumanizerId) || raw);
+        }
 
         let finalText = gen.text;
         let outNeural: NeuralAuditSnapshot | undefined;
@@ -526,46 +606,61 @@ export default function App() {
               : 'Verifying output with in-browser detector...'
           );
           try {
-            outNeural = await detectWithBrowserModels({
-              text: finalText,
-              lang: targetLang,
-              includeParagraphs: true,
-            });
+            const detReady = await ensureBrowserDetectorsForLang(targetLang);
+            if (detReady) {
+              outNeural = await detectWithBrowserModels({
+                text: finalText,
+                lang: targetLang,
+                includeParagraphs: true,
+              });
+            }
           } catch {
             outNeural = undefined;
           }
 
-          if (outNeural && depth === 'deep' && sourceText.length <= 2400 && outNeural.aiPct >= 42) {
+          if (
+            outNeural &&
+            depth === 'deep' &&
+            browserHumanizerId !== 'ekrem-tr' &&
+            sourceText.length <= 2400 &&
+            outNeural.aiPct >= 42
+          ) {
             setHumanizeStageNote(
               appLang === 'tr'
                 ? 'Derin mod: alternatif yeniden yazım deneniyor...'
                 : 'Deep mode: trying an alternate rewrite...'
             );
             try {
-              const altGen = await humanizeWithBrowserModel(
-                {
-                  text: sourceText,
-                  lang: targetLang,
-                  depth,
-                  seed: Math.floor(Math.random() * 1e9),
-                },
-                ({ chunkIndex, totalChunks }) => {
-                  setHumanizeStageNote(
-                    appLang === 'tr'
-                      ? `Alternatif geçiş (${chunkIndex}/${totalChunks})...`
-                      : `Alternate pass (${chunkIndex}/${totalChunks})...`
-                  );
-                }
-              );
-              if (altGen.text.trim()) {
-                const altNeural = await detectWithBrowserModels({
-                  text: altGen.text,
-                  lang: targetLang,
-                  includeParagraphs: true,
-                });
-                if (altNeural.aiPct < outNeural.aiPct) {
-                  finalText = altGen.text;
-                  outNeural = altNeural;
+              const reloadedGen = await handleLoadBrowserModel(browserHumanizerId);
+              if (reloadedGen) {
+                const altGen = await humanizeWithBrowserModel(
+                  {
+                    text: sourceText,
+                    lang: targetLang,
+                    depth,
+                    seed: Math.floor(Math.random() * 1e9),
+                  },
+                  ({ chunkIndex, totalChunks }) => {
+                    setHumanizeStageNote(
+                      appLang === 'tr'
+                        ? `Alternatif geçiş (${chunkIndex}/${totalChunks})...`
+                        : `Alternate pass (${chunkIndex}/${totalChunks})...`
+                    );
+                  }
+                );
+                if (altGen.text.trim()) {
+                  const detReadyAgain = await ensureBrowserDetectorsForLang(targetLang);
+                  if (detReadyAgain) {
+                    const altNeural = await detectWithBrowserModels({
+                      text: altGen.text,
+                      lang: targetLang,
+                      includeParagraphs: true,
+                    });
+                    if (altNeural.aiPct < outNeural.aiPct) {
+                      finalText = altGen.text;
+                      outNeural = altNeural;
+                    }
+                  }
                 }
               }
             } catch {
@@ -898,8 +993,10 @@ export default function App() {
           setIsBrowserModelsOpen(true);
           const ok = await handleLoadBrowserModel(browserHumanizerId);
           if (!ok) {
+            const rawErr = browserModelsRef.current[browserHumanizerId].error || '';
             throw new Error(
-              appLang === 'tr' ? 'Tarayıcı modeli yüklenemedi.' : 'Could not load browser model.'
+              formatBrowserModelError(rawErr, appLang, browserHumanizerId) ||
+                (appLang === 'tr' ? 'Tarayıcı modeli yüklenemedi.' : 'Could not load browser model.')
             );
           }
         }
@@ -937,7 +1034,8 @@ export default function App() {
       setOutputFindingsOverride(undefined);
       setOutputNeuralAudit(undefined);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to rewrite paragraph');
+      const raw = err instanceof Error ? err.message : 'Failed to rewrite paragraph';
+      setErrorMsg(formatBrowserModelError(raw, appLang) || raw);
     } finally {
       setRerollingParagraphIndex(null);
     }
@@ -1123,6 +1221,7 @@ export default function App() {
             autoBrowserDetect={autoBrowserDetect}
             onChangeAutoBrowserDetect={handleChangeAutoBrowserDetect}
             onLoadBrowserModel={handleLoadBrowserModel}
+            onUnloadBrowserModel={handleUnloadBrowserModel}
             onDeleteBrowserModel={handleDeleteBrowserModel}
             onClearAllBrowserModels={handleClearAllBrowserModels}
             isBrowserModelsOpen={isBrowserModelsOpen}

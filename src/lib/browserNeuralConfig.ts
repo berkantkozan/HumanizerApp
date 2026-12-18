@@ -1,4 +1,4 @@
-import type { BrowserModelId, BrowserModelState } from '../shared/types';
+import type { AppLanguage, BrowserModelId, BrowserModelState } from '../shared/types';
 
 export const KALEM_ONNX_CACHE_NAME = 'kalem-neural-models-v1';
 export const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
@@ -119,6 +119,67 @@ export function createInitialBrowserModelStates(): Record<BrowserModelId, Browse
     'hip-en': { status: 'idle', progress: 0 },
     'ekrem-tr': { status: 'idle', progress: 0 },
   };
+}
+
+export function formatBrowserModelError(
+  raw: string | undefined,
+  appLang: AppLanguage,
+  modelId?: BrowserModelId
+): string {
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (raw.includes('WEBGPU_REQUIRED')) {
+    return appLang === 'tr'
+      ? 'Bu model için WebGPU destekli tarayıcı (güncel Chrome veya Edge) gerekir. İndirmesiz Hibrit (Gemini) moduyla devam edebilirsiniz.'
+      : 'This model requires a WebGPU-capable browser (recent Chrome or Edge). You can use zero-download Hybrid (Gemini) mode instead.';
+  }
+  if (lower.includes('shader-f16') || lower.includes('does not support fp16')) {
+    return appLang === 'tr'
+      ? 'Tarayıcınızın GPU/WebGPU sürücüsü FP16 shader desteğini sunmuyor. İndirmesiz Hibrit (Gemini) modunu kullanabilirsiniz.'
+      : 'Your browser WebGPU driver does not support FP16 shaders. Use zero-download Hybrid (Gemini) mode instead.';
+  }
+  if (
+    lower.includes('memory access out of bounds') ||
+    lower.includes('unaligned') ||
+    lower.includes('out of memory') ||
+    lower.includes('allocation failed') ||
+    lower.includes('failed to allocate') ||
+    lower.includes('array buffer allocation') ||
+    lower.includes('rangeerror') ||
+    lower.includes('aborted') ||
+    lower.includes('unreachable') ||
+    /\boom\b/.test(lower)
+  ) {
+    if (modelId === 'ekrem-tr') {
+      return appLang === 'tr'
+        ? 'Tarayıcı bellek (WASM/GPU) sınırına ulaştı. Humanizer TR tek parça 1,52 GB ONNX dosyasıdır; diğer sekmeleri kapatıp tekrar deneyin veya indirmesiz Hibrit (Gemini) modunu kullanın.'
+        : 'Browser hit its WASM/GPU memory limit. Humanizer TR is a single 1.52 GB ONNX file—close other tabs and retry, or use zero-download Hybrid (Gemini) mode.';
+    }
+    return appLang === 'tr'
+      ? 'Tarayıcı bellek (WASM) sınırına ulaştı. Diğer sekmeleri kapatıp veya yüklü modelleri boşaltıp tekrar deneyin; dilerseniz indirmesiz Hibrit (Gemini) modunu kullanabilirsiniz.'
+      : 'Browser hit its WASM memory limit. Close other tabs or unload active models and retry, or switch to zero-download Hybrid (Gemini) mode.';
+  }
+  if (lower.includes('http 429') || lower.includes('rate limit')) {
+    return appLang === 'tr'
+      ? 'Hugging Face indirme hız sınırına ulaşıldı (HTTP 429). Kısa süre sonra tekrar deneyin.'
+      : 'Hugging Face rate limit reached (HTTP 429). Please wait briefly and try again.';
+  }
+  if (
+    lower.includes('model download failed') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('incomplete download')
+  ) {
+    return appLang === 'tr'
+      ? 'Model indirilirken bağlantı kesildi veya engellendi. İnternet bağlantınızı kontrol edip tekrar deneyin.'
+      : 'Model download was interrupted or blocked. Check your connection and try again.';
+  }
+  if (lower.includes('worker crashed') || lower.includes('terminated')) {
+    return appLang === 'tr'
+      ? 'Model çalışanı belleği temizlemek için yeniden başlatıldı. Lütfen tekrar deneyin.'
+      : 'The model worker stopped to release memory. Please try loading it again.';
+  }
+  return raw.slice(0, 180);
 }
 
 export async function checkWebGpuSupport(): Promise<boolean> {

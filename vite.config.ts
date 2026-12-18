@@ -44,7 +44,7 @@ export default defineConfig(({ command }) => {
     },
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
-      exclude: ['@huggingface/transformers', 'onnxruntime-web', 'onnxruntime-web/webgpu'],
+      exclude: ['@huggingface/transformers', 'onnxruntime-web', 'onnxruntime-web/webgpu', 'onnxruntime-web/wasm'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

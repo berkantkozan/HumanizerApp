@@ -88,6 +88,7 @@ interface StudioViewProps {
   autoBrowserDetect: boolean;
   onChangeAutoBrowserDetect: (val: boolean) => void;
   onLoadBrowserModel: (id: BrowserModelId) => Promise<boolean>;
+  onUnloadBrowserModel: (id: BrowserModelId) => Promise<void>;
   onDeleteBrowserModel: (id: BrowserModelId) => Promise<void>;
   onClearAllBrowserModels: () => Promise<void>;
   isBrowserModelsOpen: boolean;
@@ -144,6 +145,7 @@ export function StudioView({
   autoBrowserDetect,
   onChangeAutoBrowserDetect,
   onLoadBrowserModel,
+  onUnloadBrowserModel,
   onDeleteBrowserModel,
   onClearAllBrowserModels,
   isBrowserModelsOpen,
@@ -642,6 +644,7 @@ export function StudioView({
         autoBrowserDetect={autoBrowserDetect}
         onChangeAutoBrowserDetect={onChangeAutoBrowserDetect}
         onLoadModel={onLoadBrowserModel}
+        onUnloadModel={onUnloadBrowserModel}
         onDeleteModel={onDeleteBrowserModel}
         onClearAll={onClearAllBrowserModels}
       />

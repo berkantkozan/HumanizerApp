@@ -113,6 +113,7 @@ export interface BrowserModelState {
   totalMb?: number;
   file?: string;
   backend?: 'webgpu' | 'wasm';
+  cached?: boolean;
   error?: string;
 }
 

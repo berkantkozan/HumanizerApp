@@ -7,8 +7,6 @@ import {
 import * as ort from 'onnxruntime-web/webgpu';
 import type {
   BrowserModelId,
-  NeuralAuditSnapshot,
-  NeuralEngineScore,
   NeuralParagraphScore,
   RewriteDepth,
 } from '../shared/types';
@@ -29,22 +27,69 @@ interface WorkerScope {
 const workerSelf = self as unknown as WorkerScope;
 
 const DEFAULT_ORT_VERSION = '1.31.0-dev.20260914-8d85527a0';
-const THREAD_COUNT = workerSelf.crossOriginIsolated
-  ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
-  : 1;
+const LOW_MEM_SESSION_OPTIONS = {
+  enableCpuMemArena: false,
+  enableMemPattern: false,
+  graphOptimizationLevel: 'basic' as const,
+};
 
 tfEnv.allowLocalModels = false;
 tfEnv.useBrowserCache = typeof caches !== 'undefined';
-const tfOnnx = (tfEnv.backends as { onnx?: { wasm?: { numThreads?: number } } } | undefined)?.onnx;
-if (tfOnnx?.wasm) {
-  tfOnnx.wasm.numThreads = THREAD_COUNT;
+
+let configuredWasmMode: 'plain' | 'asyncify' | null = null;
+let hostedModelId: BrowserModelId | null = null;
+
+/**
+ * Each Web Worker instance hosts at most one model. Configure ORT WASM paths
+ * before the first session initializes so CPU-only models use the smaller
+ * plain SIMD binary (no Asyncify stack instrumentation) and always run
+ * single-threaded to avoid SharedArrayBuffer/pthread atomic traps.
+ */
+function configureOrtRuntime(useAsyncify: boolean): void {
+  const mode = useAsyncify ? 'asyncify' : 'plain';
+  if (configuredWasmMode === mode) return;
+  configuredWasmMode = mode;
+
+  const tfOnnx = (
+    tfEnv.backends as {
+      onnx?: {
+        versions?: { web?: string };
+        wasm?: {
+          numThreads?: number;
+          proxy?: boolean;
+          wasmPaths?: unknown;
+          wasmBinary?: unknown;
+        };
+      };
+    } | undefined
+  )?.onnx;
+
+  const ver =
+    (ort.env.versions as { web?: string } | undefined)?.web ||
+    tfOnnx?.versions?.web ||
+    DEFAULT_ORT_VERSION;
+  const prefix = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ver}/dist/`;
+  const suffix = useAsyncify ? '.asyncify' : '';
+  const wasmPaths = {
+    mjs: `${prefix}ort-wasm-simd-threaded${suffix}.mjs`,
+    wasm: `${prefix}ort-wasm-simd-threaded${suffix}.wasm`,
+  };
+
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  ort.env.wasm.wasmPaths = wasmPaths;
+  ort.env.wasm.wasmBinary = undefined;
+
+  if (tfOnnx?.wasm) {
+    tfOnnx.wasm.numThreads = 1;
+    tfOnnx.wasm.proxy = false;
+    tfOnnx.wasm.wasmPaths = { ...wasmPaths };
+    tfOnnx.wasm.wasmBinary = undefined;
+  }
 }
 
-ort.env.wasm.numThreads = THREAD_COUNT;
-ort.env.wasm.proxy = false;
-if (!ort.env.wasm.wasmPaths) {
-  const ver = (ort.env.versions as { web?: string } | undefined)?.web || DEFAULT_ORT_VERSION;
-  ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ver}/dist/`;
+function yieldMacrotask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 const EKREM_TR_SYSTEM_PROMPT =
@@ -150,6 +195,8 @@ async function fetchCachedBytes(
   expectedBytes: number,
   onProgress: (ratio: number, loadedBytes: number, totalBytes: number) => void
 ): Promise<Uint8Array> {
+  const minValidBytes = expectedBytes > 4 * 1024 * 1024 ? 1024 * 1024 : 1;
+
   if (typeof caches !== 'undefined') {
     try {
       const cache = await caches.open(KALEM_ONNX_CACHE_NAME);
@@ -157,9 +204,13 @@ async function fetchCachedBytes(
       if (cached && cached.ok) {
         onProgress(0.95, expectedBytes, expectedBytes);
         const buf = await cached.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        onProgress(1, bytes.byteLength, bytes.byteLength);
-        return bytes;
+        if (buf.byteLength >= minValidBytes) {
+          const bytes = new Uint8Array(buf);
+          onProgress(1, bytes.byteLength, bytes.byteLength);
+          return bytes;
+        }
+        // Discard truncated/corrupt cache entry before re-fetching
+        await cache.delete(url).catch(() => {});
       }
     } catch {
       // Fall through to network fetch
@@ -174,7 +225,7 @@ async function fetchCachedBytes(
   const headerLen = Number(res.headers.get('content-length') || 0);
   const totalBytes = headerLen > 0 ? headerLen : expectedBytes;
 
-  let bytes: Uint8Array;
+  let blob: Blob | null = null;
   if (res.body) {
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -193,42 +244,89 @@ async function fetchCachedBytes(
         }
       }
     }
-    bytes = new Uint8Array(loaded);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
+    if (headerLen > 0 && loaded < headerLen) {
+      chunks.length = 0;
+      throw new Error('Incomplete download.');
     }
+    blob = new Blob(chunks as BlobPart[], { type: 'application/octet-stream' });
+    chunks.length = 0;
   } else {
-    bytes = new Uint8Array(await res.arrayBuffer());
+    blob = await res.blob();
   }
 
-  onProgress(1, bytes.byteLength, bytes.byteLength);
+  const finalSize = blob.size;
+  if (finalSize < minValidBytes) {
+    blob = null;
+    throw new Error('Incomplete download.');
+  }
+  onProgress(1, finalSize, finalSize);
 
+  let storedInCache = false;
   if (typeof caches !== 'undefined') {
     try {
       const cache = await caches.open(KALEM_ONNX_CACHE_NAME);
       await cache.put(
         url,
-        new Response(bytes.slice().buffer, {
+        new Response(blob, {
           status: 200,
           headers: {
             'Content-Type': 'application/octet-stream',
-            'Content-Length': String(bytes.byteLength),
+            'Content-Length': String(finalSize),
           },
         })
       );
+      storedInCache = true;
     } catch {
-      // Cache quota or private browsing; model still runs from memory for this session
+      // Cache quota or private browsing; fall back to reading directly from blob
     }
   }
 
+  if (storedInCache) {
+    // Drop the in-memory Blob before allocating the contiguous ArrayBuffer from disk cache
+    blob = null;
+    await yieldMacrotask();
+    try {
+      const cache = await caches.open(KALEM_ONNX_CACHE_NAME);
+      const cached = await cache.match(url);
+      if (cached && cached.ok) {
+        const bytes = new Uint8Array(await cached.arrayBuffer());
+        if (bytes.byteLength >= minValidBytes) {
+          return bytes;
+        }
+      }
+    } catch {
+      // Fall through to re-fetch only if cache read unexpectedly failed
+    }
+    const retryRes = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!retryRes.ok) {
+      throw new Error(`Model download failed (HTTP ${retryRes.status}).`);
+    }
+    return new Uint8Array(await retryRes.arrayBuffer());
+  }
+
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  blob = null;
   return bytes;
 }
 
-async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'webgpu' | 'wasm' }> {
+function tagBackendError(err: unknown, backend: 'webgpu' | 'wasm'): Error {
+  const wrapped = err instanceof Error ? err : new Error(String(err));
+  (wrapped as Error & { attemptedBackend?: 'webgpu' | 'wasm' }).attemptedBackend = backend;
+  return wrapped;
+}
+
+async function loadModelInternal(
+  modelId: BrowserModelId,
+  forceWasm: boolean
+): Promise<{ backend: 'webgpu' | 'wasm' }> {
+  if (hostedModelId && hostedModelId !== modelId) {
+    throw new Error('WORKER_MODEL_MISMATCH');
+  }
+  hostedModelId = modelId;
+
   if (modelId === 'sloptotal') {
     if (slopState) return { backend: 'wasm' };
+    configureOrtRuntime(false);
     postProgress('sloptotal', 1, { file: 'calibration.json' });
     const calUrl = `https://huggingface.co/${HF_SLOPTOTAL_REPO}/resolve/main/calibration.json`;
     let cal: SlopCalibration = {};
@@ -271,11 +369,18 @@ async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'w
     );
 
     postProgress('sloptotal', 97, { file: 'ONNX Runtime init' });
-    const session = await ort.InferenceSession.create(modelBytes, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
-    modelBytes = null;
+    await yieldMacrotask();
+    let session: ort.InferenceSession;
+    try {
+      session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ['wasm'],
+        ...LOW_MEM_SESSION_OPTIONS,
+      });
+    } catch (err) {
+      throw tagBackendError(err, 'wasm');
+    } finally {
+      modelBytes = null;
+    }
 
     slopState = {
       tokenizer,
@@ -291,35 +396,47 @@ async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'w
 
   if (modelId === 'tmr') {
     if (tmrPipe) return { backend: 'wasm' };
+    configureOrtRuntime(false);
     postProgress('tmr', 2, { file: 'tokenizer' });
-    const loaded = await pipeline('text-classification', HF_TMR_REPO, {
-      dtype: 'int8',
-      device: 'wasm',
-      progress_callback: (info: {
-        status?: string;
-        progress?: number;
-        loaded?: number;
-        total?: number;
-        file?: string;
-      }) => {
-        if (info.file?.endsWith('.onnx') && typeof info.progress === 'number') {
-          postProgress('tmr', 10 + info.progress * 0.88, {
-            loadedMb: info.loaded ? Math.round(info.loaded / 1048576) : undefined,
-            totalMb: info.total ? Math.round(info.total / 1048576) : undefined,
-            file: info.file,
-          });
-        } else if (typeof info.progress === 'number') {
-          postProgress('tmr', Math.min(10, info.progress * 0.1), { file: info.file });
-        }
-      },
-    });
-    tmrPipe = loaded as unknown as TextClassPipe;
+    try {
+      const loaded = await pipeline('text-classification', HF_TMR_REPO, {
+        dtype: 'int8',
+        device: 'wasm',
+        session_options: LOW_MEM_SESSION_OPTIONS,
+        progress_callback: (info: {
+          status?: string;
+          progress?: number;
+          loaded?: number;
+          total?: number;
+          file?: string;
+        }) => {
+          if (info.file?.endsWith('.onnx') && info.status === 'done') {
+            postProgress('tmr', 98, { file: 'ONNX Runtime init' });
+          } else if (info.file?.endsWith('.onnx') && typeof info.progress === 'number') {
+            postProgress('tmr', 10 + info.progress * 0.87, {
+              loadedMb: info.loaded ? Math.round(info.loaded / 1048576) : undefined,
+              totalMb: info.total ? Math.round(info.total / 1048576) : undefined,
+              file: info.file,
+            });
+          } else if (typeof info.progress === 'number') {
+            postProgress('tmr', Math.min(10, info.progress * 0.1), { file: info.file });
+          }
+        },
+      });
+      tmrPipe = loaded as unknown as TextClassPipe;
+    } catch (err) {
+      throw tagBackendError(err, 'wasm');
+    }
     postProgress('tmr', 100, { file: 'ready' });
     return { backend: 'wasm' };
   }
 
   if (modelId === 'hip-en') {
     if (hipState) return { backend: hipState.backend };
+    const useWebGpu = !forceWasm && (await hasWebGpuAdapter());
+    const backend: 'webgpu' | 'wasm' = useWebGpu ? 'webgpu' : 'wasm';
+    configureOrtRuntime(useWebGpu);
+
     postProgress('hip-en', 2, { file: 'tokenizer.json' });
     const tokenizer = await AutoTokenizer.from_pretrained(HF_HIP_EN_REPO, {
       progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
@@ -344,29 +461,23 @@ async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'w
       }
     );
 
-    postProgress('hip-en', 97, { file: 'ONNX Runtime init' });
-    const canWebGpu = await hasWebGpuAdapter();
+    postProgress('hip-en', 97, {
+      file: useWebGpu ? 'WebGPU init' : 'ONNX Runtime init',
+    });
+    await yieldMacrotask();
     let session: ort.InferenceSession;
-    let backend: 'webgpu' | 'wasm' = 'wasm';
-    if (canWebGpu) {
-      try {
-        session = await ort.InferenceSession.create(modelBytes, {
-          executionProviders: ['webgpu', 'wasm'],
-        });
-        backend = 'webgpu';
-      } catch {
-        session = await ort.InferenceSession.create(modelBytes, {
-          executionProviders: ['wasm'],
-        });
-        backend = 'wasm';
-      }
-    } else {
+    try {
+      // Do not retry WASM inside this worker if WebGPU init fails; the client
+      // terminates this worker and retries cleanly with forceWasm=true.
       session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ['wasm'],
+        executionProviders: useWebGpu ? ['webgpu', 'wasm'] : ['wasm'],
+        ...LOW_MEM_SESSION_OPTIONS,
       });
-      backend = 'wasm';
+    } catch (err) {
+      throw tagBackendError(err, backend);
+    } finally {
+      modelBytes = null;
     }
-    modelBytes = null;
 
     hipState = {
       tokenizer,
@@ -387,6 +498,7 @@ async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'w
   if (!canWebGpu) {
     throw new Error('WEBGPU_REQUIRED');
   }
+  configureOrtRuntime(true);
   postProgress('ekrem-tr', 1, { file: 'tokenizer' });
   const tokenizer = await AutoTokenizer.from_pretrained(HF_EKREM_TR_REPO, {
     progress_callback: (info: { status?: string; progress?: number; file?: string }) => {
@@ -395,34 +507,45 @@ async function loadModelInternal(modelId: BrowserModelId): Promise<{ backend: 'w
       }
     },
   });
-  const model = await AutoModelForCausalLM.from_pretrained(HF_EKREM_TR_REPO, {
-    dtype: 'q4f16',
-    device: 'webgpu',
-    progress_callback: (info: {
-      status?: string;
-      progress?: number;
-      loaded?: number;
-      total?: number;
-      file?: string;
-    }) => {
-      if (info.file?.endsWith('.onnx') && typeof info.progress === 'number') {
-        postProgress('ekrem-tr', 4 + info.progress * 0.94, {
-          loadedMb: info.loaded ? Math.round(info.loaded / 1048576) : undefined,
-          totalMb: info.total ? Math.round(info.total / 1048576) : undefined,
-          file: 'model_q4f16.onnx',
-        });
-      }
-    },
-  });
+  let model: Awaited<ReturnType<typeof AutoModelForCausalLM.from_pretrained>>;
+  try {
+    model = await AutoModelForCausalLM.from_pretrained(HF_EKREM_TR_REPO, {
+      dtype: 'q4f16',
+      device: 'webgpu',
+      session_options: LOW_MEM_SESSION_OPTIONS,
+      progress_callback: (info: {
+        status?: string;
+        progress?: number;
+        loaded?: number;
+        total?: number;
+        file?: string;
+      }) => {
+        if (info.file?.endsWith('.onnx') && info.status === 'done') {
+          postProgress('ekrem-tr', 98, { file: 'WebGPU init' });
+        } else if (info.file?.endsWith('.onnx') && typeof info.progress === 'number') {
+          postProgress('ekrem-tr', 4 + info.progress * 0.93, {
+            loadedMb: info.loaded ? Math.round(info.loaded / 1048576) : undefined,
+            totalMb: info.total ? Math.round(info.total / 1048576) : undefined,
+            file: 'model_q4f16.onnx',
+          });
+        }
+      },
+    });
+  } catch (err) {
+    throw tagBackendError(err, 'webgpu');
+  }
   ekremState = { tokenizer, model };
   postProgress('ekrem-tr', 100, { file: 'ready' });
   return { backend: 'webgpu' };
 }
 
-function loadModel(modelId: BrowserModelId): Promise<{ backend: 'webgpu' | 'wasm' }> {
+function loadModel(
+  modelId: BrowserModelId,
+  forceWasm: boolean
+): Promise<{ backend: 'webgpu' | 'wasm' }> {
   const existing = inFlightLoads.get(modelId);
   if (existing) return existing;
-  const p = loadModelInternal(modelId).finally(() => {
+  const p = loadModelInternal(modelId, forceWasm).finally(() => {
     inFlightLoads.delete(modelId);
   });
   inFlightLoads.set(modelId, p);
@@ -626,61 +749,33 @@ async function predictTmr(text: string): Promise<{ aiPct: number; latencyMs: num
   };
 }
 
-async function detectText(params: {
+async function detectSingle(params: {
+  modelId: 'sloptotal' | 'tmr';
   text: string;
-  lang: 'tr' | 'en';
   includeParagraphs: boolean;
-}): Promise<NeuralAuditSnapshot> {
-  const t0 = performance.now();
+}): Promise<{ aiPct: number; latencyMs: number; paragraphs: NeuralParagraphScore[] }> {
   const cleaned = normalizeForDetection(params.text);
   if (!cleaned) {
     throw new Error('Empty text.');
   }
 
-  const engines: NeuralEngineScore[] = [];
-  if (slopState) {
-    const r = await predictSlop(cleaned);
-    engines.push({
-      id: HF_SLOPTOTAL_REPO,
-      label: 'SlopTotal mmBERT',
-      aiPct: Math.round(r.aiPct),
-      weight: params.lang === 'en' ? 0.65 : 1.0,
-      latencyMs: r.latencyMs,
-    });
-  }
-  if (params.lang === 'en' && tmrPipe) {
-    const r = await predictTmr(cleaned);
-    engines.push({
-      id: HF_TMR_REPO,
-      label: 'TMR RoBERTa',
-      aiPct: Math.round(r.aiPct),
-      weight: 0.35,
-      latencyMs: r.latencyMs,
-    });
+  let predict: (input: string) => Promise<{ aiPct: number; latencyMs: number }>;
+  if (params.modelId === 'sloptotal') {
+    if (!slopState) throw new Error('SLOPTOTAL_NOT_LOADED');
+    predict = predictSlop;
+  } else {
+    if (!tmrPipe) throw new Error('TMR_NOT_LOADED');
+    predict = predictTmr;
   }
 
-  if (engines.length === 0) {
-    throw new Error(
-      params.lang === 'tr' ? 'NO_TR_DETECTOR_LOADED' : 'NO_DETECTOR_LOADED'
-    );
-  }
-
-  const totalW = engines.reduce((acc, e) => acc + e.weight, 0) || 1;
-  const ensemble = Math.max(
-    0,
-    Math.min(100, Math.round(engines.reduce((acc, e) => acc + e.aiPct * (e.weight / totalW), 0)))
-  );
-  for (const e of engines) {
-    e.weight = Math.round((e.weight / totalW) * 100) / 100;
-  }
-
+  const main = await predict(cleaned);
   const paragraphs: NeuralParagraphScore[] = [];
   if (params.includeParagraphs) {
     const paras = splitParagraphs(cleaned);
     if (paras.length >= 2 && paras.length <= 14) {
       for (let i = 0; i < paras.length; i++) {
         if (paras[i].split(/\s+/).length < 18) continue;
-        const pr = slopState ? await predictSlop(paras[i]) : await predictTmr(paras[i]);
+        const pr = await predict(paras[i]);
         const pct = Math.max(0, Math.min(100, Math.round(pr.aiPct)));
         paragraphs.push({ index: i, aiPct: pct, verdict: verdictFor(pct) });
       }
@@ -688,12 +783,9 @@ async function detectText(params: {
   }
 
   return {
-    aiPct: ensemble,
-    verdict: verdictFor(ensemble),
-    engines,
+    aiPct: main.aiPct,
+    latencyMs: main.latencyMs,
     paragraphs,
-    totalLatencyMs: Math.round((performance.now() - t0) * 10) / 10,
-    runtime: 'browser',
   };
 }
 
@@ -1036,14 +1128,17 @@ workerSelf.addEventListener('message', (ev: MessageEvent) => {
     try {
       let result: unknown;
       if (msg.type === 'load') {
-        result = await loadModel(msg.payload?.modelId as BrowserModelId);
+        result = await loadModel(
+          msg.payload?.modelId as BrowserModelId,
+          Boolean(msg.payload?.forceWasm)
+        );
       } else if (msg.type === 'unload') {
         await unloadModel(msg.payload?.modelId as BrowserModelId);
         result = { ok: true };
       } else if (msg.type === 'detect') {
-        result = await detectText({
+        result = await detectSingle({
+          modelId: msg.payload?.modelId === 'tmr' ? 'tmr' : 'sloptotal',
           text: String(msg.payload?.text || ''),
-          lang: msg.payload?.lang === 'tr' ? 'tr' : 'en',
           includeParagraphs: msg.payload?.includeParagraphs !== false,
         });
       } else if (msg.type === 'humanize') {
@@ -1059,7 +1154,9 @@ workerSelf.addEventListener('message', (ev: MessageEvent) => {
       workerSelf.postMessage({ type: 'result', id: msg.id, result });
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      workerSelf.postMessage({ type: 'error', id: msg.id, error });
+      const attemptedBackend = (err as { attemptedBackend?: 'webgpu' | 'wasm' } | null)
+        ?.attemptedBackend;
+      workerSelf.postMessage({ type: 'error', id: msg.id, error, attemptedBackend });
     }
   });
 });

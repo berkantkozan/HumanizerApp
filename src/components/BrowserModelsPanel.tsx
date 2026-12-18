@@ -1,5 +1,5 @@
-import { Check, ChevronDown, ChevronUp, Cpu, Download, Trash2 } from 'lucide-react';
-import { BROWSER_MODEL_SPECS } from '../lib/browserNeuralConfig';
+import { Check, ChevronDown, ChevronUp, Cpu, Download, Power, Trash2 } from 'lucide-react';
+import { BROWSER_MODEL_SPECS, formatBrowserModelError } from '../lib/browserNeuralConfig';
 import type { AppLanguage, BrowserModelId, BrowserModelState } from '../shared/types';
 
 interface BrowserModelsPanelProps {
@@ -11,6 +11,7 @@ interface BrowserModelsPanelProps {
   autoBrowserDetect: boolean;
   onChangeAutoBrowserDetect: (val: boolean) => void;
   onLoadModel: (id: BrowserModelId) => Promise<boolean>;
+  onUnloadModel: (id: BrowserModelId) => Promise<void>;
   onDeleteModel: (id: BrowserModelId) => Promise<void>;
   onClearAll: () => Promise<void>;
 }
@@ -18,16 +19,6 @@ interface BrowserModelsPanelProps {
 function formatSize(mb: number): string {
   if (mb >= 1000) return `${(mb / 1000).toFixed(2)} GB`;
   return `${mb} MB`;
-}
-
-function formatError(raw: string | undefined, appLang: AppLanguage): string {
-  if (!raw) return '';
-  if (raw.includes('WEBGPU_REQUIRED')) {
-    return appLang === 'tr'
-      ? 'Bu model için WebGPU destekli tarayıcı (güncel Chrome veya Edge) gerekir.'
-      : 'This model requires a WebGPU-capable browser (recent Chrome or Edge).';
-  }
-  return raw.slice(0, 140);
 }
 
 export function BrowserModelsPanel({
@@ -39,14 +30,19 @@ export function BrowserModelsPanel({
   autoBrowserDetect,
   onChangeAutoBrowserDetect,
   onLoadModel,
+  onUnloadModel,
   onDeleteModel,
   onClearAll,
 }: BrowserModelsPanelProps) {
   const readySpecs = BROWSER_MODEL_SPECS.filter((s) => models[s.id].status === 'ready');
   const cachedCount = BROWSER_MODEL_SPECS.filter(
-    (s) => models[s.id].status === 'ready' || models[s.id].status === 'cached'
+    (s) =>
+      models[s.id].status === 'ready' ||
+      models[s.id].status === 'cached' ||
+      Boolean(models[s.id].cached)
   ).length;
   const loadingSpec = BROWSER_MODEL_SPECS.find((s) => models[s.id].status === 'loading');
+  const anyLoading = Boolean(loadingSpec);
 
   return (
     <div
@@ -135,11 +131,20 @@ export function BrowserModelsPanel({
             </p>
           )}
 
+          {anyLoading && (
+            <p className="mt-2 text-[11px] text-[#1D4ED8] dark:text-[#93C5FD]">
+              {appLang === 'tr'
+                ? 'Bellek kullanımını korumak için bir seferde yalnızca bir model indirilir ve yüklenir.'
+                : 'Only one model downloads and initializes at a time to stay within browser memory limits.'}
+            </p>
+          )}
+
           <div className="mt-3 divide-y divide-[#E4E4DF] rounded-lg border border-[#E4E4DF] bg-[#F8F8F6] dark:divide-[#27272A] dark:border-[#27272A] dark:bg-[#0D0D0F]">
             {BROWSER_MODEL_SPECS.map((spec) => {
               const st = models[spec.id];
               const blockedByWebGpu = spec.requiresWebGpu && hasWebGpu === false;
-              const isCachedOrReady = st.status === 'ready' || st.status === 'cached';
+              const isCachedOnDisk =
+                st.status === 'ready' || st.status === 'cached' || Boolean(st.cached);
 
               return (
                 <div
@@ -184,24 +189,40 @@ export function BrowserModelsPanel({
                     )}
                     {st.status === 'error' && st.error && (
                       <p className="mt-1 text-[11px] text-[#B91C1C] dark:text-[#FCA5A5]">
-                        {formatError(st.error, appLang)}
+                        {formatBrowserModelError(st.error, appLang, spec.id)}
                       </p>
                     )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
                     {st.status === 'ready' ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-[#15803D]/30 bg-[#15803D]/10 px-2.5 py-1 text-[11px] font-medium text-[#15803D] dark:border-[#4ADE80]/30 dark:bg-[#4ADE80]/10 dark:text-[#4ADE80]">
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                        <span>
-                          {appLang === 'tr' ? 'Hazır' : 'Ready'}
-                          {st.backend ? ` (${st.backend.toUpperCase()})` : ''}
+                      <>
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[#15803D]/30 bg-[#15803D]/10 px-2.5 py-1 text-[11px] font-medium text-[#15803D] dark:border-[#4ADE80]/30 dark:bg-[#4ADE80]/10 dark:text-[#4ADE80]">
+                          <Check className="h-3 w-3" aria-hidden="true" />
+                          <span>
+                            {appLang === 'tr' ? 'Hazır' : 'Ready'}
+                            {st.backend ? ` (${st.backend.toUpperCase()})` : ''}
+                          </span>
                         </span>
-                      </span>
+                        <button
+                          type="button"
+                          disabled={anyLoading}
+                          onClick={() => onUnloadModel(spec.id)}
+                          title={
+                            appLang === 'tr'
+                              ? 'Bellekten (RAM) boşalt — indirilen dosya önbellekte kalır'
+                              : 'Unload from RAM — keeps downloaded file cached'
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[#E4E4DF] bg-white px-2 py-1 text-[11px] font-medium text-[#52525B] transition-colors hover:border-[#A1A1AA] hover:text-[#18181B] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer dark:border-[#27272A] dark:bg-[#151518] dark:text-[#A1A1AA] dark:hover:border-[#52525B] dark:hover:text-[#F4F4F0]"
+                        >
+                          <Power className="h-3 w-3" aria-hidden="true" />
+                          <span>{appLang === 'tr' ? 'Boşalt' : 'Unload'}</span>
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
-                        disabled={st.status === 'loading' || blockedByWebGpu}
+                        disabled={anyLoading || blockedByWebGpu}
                         onClick={() => onLoadModel(spec.id)}
                         className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4DF] bg-white px-2.5 py-1 text-xs font-medium text-[#18181B] transition-colors hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer dark:border-[#27272A] dark:bg-[#151518] dark:text-[#F4F4F0] dark:hover:border-[#3B82F6] dark:hover:text-[#93C5FD]"
                       >
@@ -213,21 +234,26 @@ export function BrowserModelsPanel({
                               ? appLang === 'tr'
                                 ? 'Belleğe Yükle'
                                 : 'Load Cached'
-                              : appLang === 'tr'
-                                ? 'İndir'
-                                : 'Download'}
+                              : st.status === 'error'
+                                ? appLang === 'tr'
+                                  ? 'Tekrar Dene'
+                                  : 'Retry'
+                                : appLang === 'tr'
+                                  ? 'İndir'
+                                  : 'Download'}
                         </span>
                       </button>
                     )}
 
-                    {isCachedOrReady && (
+                    {isCachedOnDisk && st.status !== 'loading' && (
                       <button
                         type="button"
+                        disabled={anyLoading}
                         onClick={() => onDeleteModel(spec.id)}
                         title={
                           appLang === 'tr' ? 'Tarayıcı önbelleğinden sil' : 'Remove from browser cache'
                         }
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#6B6B68] transition-colors hover:text-[#B91C1C] cursor-pointer dark:text-[#A1A1AA] dark:hover:text-[#F87171]"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#6B6B68] transition-colors hover:text-[#B91C1C] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer dark:text-[#A1A1AA] dark:hover:text-[#F87171]"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -242,8 +268,9 @@ export function BrowserModelsPanel({
             <div className="mt-2.5 flex justify-end">
               <button
                 type="button"
+                disabled={anyLoading}
                 onClick={onClearAll}
-                className="text-[11px] font-medium text-[#6B6B68] hover:text-[#B91C1C] cursor-pointer dark:text-[#A1A1AA] dark:hover:text-[#F87171]"
+                className="text-[11px] font-medium text-[#6B6B68] hover:text-[#B91C1C] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer dark:text-[#A1A1AA] dark:hover:text-[#F87171]"
               >
                 {appLang === 'tr' ? 'Tüm model önbelleğini temizle' : 'Clear all cached models'}
               </button>
